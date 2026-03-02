@@ -1,0 +1,92 @@
+-- ver. 0.1
+
+- napis mi jednoduche IDE v jazyku c, GTK 4, klasicke rozlozenie: textovy editor v strede, dole terminal, na lavej strane subory/adresare;
+- terminal a list suborov sa da zatvorit/zobrazit/skryt;
+- nutna podmienka - cele ID nech sa vie pripajat cez ssh a terminal sa tam na pocitaci kde sa prihlasuje bude tam bezat;
+- ziadne kontroly textu, semantika, syntax zatial nie su nutne, najdolezitejsia je rychlost, efektivne narabanie s pamatou a funkcnost - spolahlivost;
+
+'
+meson setup build && ninja -C build
+The Meson build system
+Version: 1.0.1
+Source dir: /home/krse/Dev/IDE-ed
+Build dir: /home/krse/Dev/IDE-ed/build
+Build type: native build
+Project name: ed
+Project version: 0.1.0
+C compiler for the host machine: cc (gcc 12.2.0 "cc (Debian 12.2.0-14+deb12u1) 12.2.0")
+C linker for the host machine: cc ld.bfd 2.40
+Host machine cpu family: x86_64
+Host machine cpu: x86_64
+Found pkg-config: /usr/bin/pkg-config (1.8.1)
+Run-time dependency gtk4 found: YES 4.8.3
+Run-time dependency vte-2.91-gtk4 found: YES 0.70.6
+Build targets in project: 1
+
+Found ninja-1.11.1 at /usr/bin/ninja
+ninja: Entering directory `build'
+[1/2] Compiling C object ed.p/src_ed.c.o
+FAILED: ed.p/src_ed.c.o
+cc -Ied.p -I. -I.. -I/usr/include/gtk-4.0 -I/usr/include/pango-1.0 -I/usr/include/glib-2.0 -I/usr/lib/x86_64-linux-gnu/glib-2.0/include -I/usr/include/harfbuzz -I/usr/include/freetype2 -I/usr/include/libpng16 -I/usr/include/libmount -I/usr/include/blkid -I/usr/include/fribidi -I/usr/include/cairo -I/usr/include/pixman-1 -I/usr/include/gdk-pixbuf-2.0 -I/usr/include/x86_64-linux-gnu -I/usr/include/graphene-1.0 -I/usr/lib/x86_64-linux-gnu/graphene-1.0/include -I/usr/include/vte-2.91-gtk4 -fdiagnostics-color=always -D_FILE_OFFSET_BITS=64 -Wall -Winvalid-pch -Wextra -std=gnu11 -O0 -g -mfpmath=sse -msse -msse2 -pthread -mfpmath=sse -msse -msse2 -MD -MQ ed.p/src_ed.c.o -MF ed.p/src_ed.c.o.d -o ed.p/src_ed.c.o -c ../src/ed.c
+../src/ed.c: In function ‘on_buffer_changed’:
+../src/ed.c:95:46: warning: unused parameter ‘buffer’ [-Wunused-parameter]
+   95 | static void on_buffer_changed(GtkTextBuffer *buffer, gpointer data)
+      |                               ~~~~~~~~~~~~~~~^~~~~~
+../src/ed.c: In function ‘on_open_file_dialog_response’:
+../src/ed.c:679:5: error: unknown type name ‘GtkFileDialog’; did you mean ‘GtkNativeDialog’?
+  679 |     GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
+      |     ^~~~~~~~~~~~~
+      |     GtkNativeDialog
+../src/ed.c:679:29: warning: implicit declaration of function ‘GTK_FILE_DIALOG’; did you mean ‘GTK_IS_DIALOG’? [-Wimplicit-function-declaration]
+  679 |     GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
+      |                             ^~~~~~~~~~~~~~~
+      |                             GTK_IS_DIALOG
+../src/ed.c:679:29: warning: initialization of ‘int *’ from ‘int’ makes pointer from integer without a cast [-Wint-conversion]
+../src/ed.c:680:19: warning: implicit declaration of function ‘gtk_file_dialog_open_finish’ [-Wimplicit-function-declaration]
+  680 |     GFile *file = gtk_file_dialog_open_finish(dialog, res, NULL);
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+../src/ed.c:680:19: warning: initialization of ‘GFile *’ {aka ‘struct _GFile *’} from ‘int’ makes pointer from integer without a cast [-Wint-conversion]
+../src/ed.c: In function ‘open_file_dialog’:
+../src/ed.c:693:5: error: unknown type name ‘GtkFileDialog’; did you mean ‘GtkNativeDialog’?
+  693 |     GtkFileDialog *dialog = gtk_file_dialog_new();
+      |     ^~~~~~~~~~~~~
+      |     GtkNativeDialog
+../src/ed.c:693:29: warning: implicit declaration of function ‘gtk_file_dialog_new’; did you mean ‘gtk_file_filter_new’? [-Wimplicit-function-declaration]
+  693 |     GtkFileDialog *dialog = gtk_file_dialog_new();
+      |                             ^~~~~~~~~~~~~~~~~~~
+      |                             gtk_file_filter_new
+../src/ed.c:693:29: warning: initialization of ‘int *’ from ‘int’ makes pointer from integer without a cast [-Wint-conversion]
+../src/ed.c:694:5: warning: implicit declaration of function ‘gtk_file_dialog_set_title’; did you mean ‘gtk_native_dialog_set_title’? [-Wimplicit-function-declaration]
+  694 |     gtk_file_dialog_set_title(dialog, "Open File");
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~
+      |     gtk_native_dialog_set_title
+../src/ed.c:695:5: warning: implicit declaration of function ‘gtk_file_dialog_open’; did you mean ‘gtk_native_dialog_hide’? [-Wimplicit-function-declaration]
+  695 |     gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL,
+      |     ^~~~~~~~~~~~~~~~~~~~
+      |     gtk_native_dialog_hide
+../src/ed.c: In function ‘load_css’:
+../src/ed.c:864:5: warning: implicit declaration of function ‘gtk_css_provider_load_from_string’; did you mean ‘gtk_css_provider_load_from_file’? [-Wimplicit-function-declaration]
+  864 |     gtk_css_provider_load_from_string(css,
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |     gtk_css_provider_load_from_file
+ninja: build stopped: subcommand failed.
+'
+
+- inspiruj sa editorom zed, len vzhlad;
+- ked sa pripojim cez ssh chcem vidiat aj subory na tom pocitaci, a subory otvorim dvojklikom v editore, terminal samozrejme tiez bude na strane ssh pocitaca na ktory sa pripajam;
+
+
+- ked sa prihlasim cez ssh chcem vidiet subory na tom servery a citat ich v editore;
+- nefunguje, neda sa ani prihlasit, nie je tam kolonka pre heslo;
+
+- ked stlacim 'ctrl' + '+' tak zvacsi pismo, a 'ctrl' + '-' zmensi v editore;
+- buildovanie projektu zmen na Makefile;
+
+- ked kliknem () na adresar ma sa otvorit, ked kliknem druhy krat, ma sa zatvorit, ked kliknem na subor, zobrazi sa jeho obsah v editore. tiez nepouzivat tam sipky pred adresarom, len adresar ikonu;
+
+- tiez ked pouzijem enter namiesto kliknutia mysi, nech to funguje, skus pouzit ine ikony, tu sa adresar podoba suboru;
+- daj tam povodne ikony, ale pre subor nedavaj ikonu;
+
+- vytvor v docs/architecture.md, docs/changelog.md, claude.md, readme.md;
+
+- vytvor .gitignore

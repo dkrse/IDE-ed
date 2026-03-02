@@ -1,0 +1,12 @@
+# Binary
+ed
+.cache/
+.claude/
+# Build artifacts
+build/
+*.o
+
+# Editor
+*~
+*.swp
+*.swo
