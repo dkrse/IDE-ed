@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 — 2026-03-03
+
+### Added
+- **Line height setting** — configurable vertical line spacing in editor (0.8–3.0) via `pixels_above/below_lines`
+- **System font chooser** — settings dialog uses `GtkFontDialogButton` to pick from installed system fonts
+
+### Fixed
+- **SSH file browser** — remote subdirectory listing now works correctly; fixed `ssh_run_async` which was running `&&`-chained commands in local shell instead of remote shell
+
 ## 0.3.0 — 2026-03-03
 
 ### Changed

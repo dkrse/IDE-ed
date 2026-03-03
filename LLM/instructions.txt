@@ -175,3 +175,18 @@ ninja: build stopped: subcommand failed.
 - nefunguje to, skus sa na to lepsie pozriet, v niecom je problem;
 
 - je tam stale problem, ale neries aktualne, aktualizuj mi docs/architecture.md, docs/changelog.md, claude.md, readme.md;
+
+
+-- ver. 0.4
+
+- do settings pridaj line height, vyska riadku;
+
+- vzdialenost medzi riadkami je rovnaka, aj ked sa zvysuje cislo;
+
+- pridaj aj moznost vybrat zo systemu fonts, vsetky, v settings;
+
+- ked sa pripojim cez ssh nacitaju sa vo file browseri adresare, ale subory su lokalne alebo vo vsetkych adresaroch rovnake;
+
+- je to zle, teraz su v ssh vnorene adresare do adresarov;
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, claude.md, readme.md;

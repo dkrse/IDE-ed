@@ -19,7 +19,7 @@ A lightweight GTK4 IDE with SSH remote editing.
 - **Tabbed editor** — GtkSourceView with line numbers, syntax highlighting, style scheme selection, smart auto-indent
 - **Tabbed terminals** — multiple VTE terminals with add/close
 - **SSH remote editing** — browse, open, and save files on remote servers (async directory loading)
-- **Settings dialog** — configurable fonts, line numbers, style scheme
+- **Settings dialog** — system font chooser, line height, line numbers, style scheme
 - **Status bar** — current language and cursor position
 - **Light theme** — clean white/gray UI
 

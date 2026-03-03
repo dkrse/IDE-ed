@@ -91,6 +91,7 @@ typedef struct {
     int   terminal_font_size;
     gboolean show_line_numbers;
     int   line_number_font_size;
+    double line_height;
     char *style_scheme;
 
     /* tabs */

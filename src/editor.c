@@ -412,10 +412,16 @@ void apply_editor_settings(EdApp *app)
              app->editor_font, app->line_number_font_size);
     gtk_css_provider_load_from_string(gutter_css, gutter_buf);
 
-    /* apply line numbers to all open tabs */
+    /* apply line numbers + line spacing to all open tabs */
+    int extra_px = (int)((app->line_height - 1.0) * app->editor_font_size + 0.5);
+    if (extra_px < 0) extra_px = 0;
+    int above = extra_px / 2;
+    int below = extra_px - above;
     for (guint i = 0; i < app->tabs->len; i++) {
         TabInfo *t = g_ptr_array_index(app->tabs, i);
         gtk_source_view_set_show_line_numbers(t->view, app->show_line_numbers);
+        gtk_text_view_set_pixels_above_lines(GTK_TEXT_VIEW(t->view), above);
+        gtk_text_view_set_pixels_below_lines(GTK_TEXT_VIEW(t->view), below);
     }
 }
 

@@ -63,10 +63,25 @@ void ssh_run_async(EdApp *app, const char *remote_cmd,
     char *cmd = ssh_build_cmd(app, remote_cmd);
     GError *err = NULL;
 
-    GSubprocess *proc = g_subprocess_new(
-        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-        &err, "sh", "-c", cmd, NULL);
+    /* Parse command string into argv so that && and pipes are passed
+       through to ssh (and thus to the remote shell), not interpreted
+       by a local shell. */
+    char **argv = NULL;
+    if (!g_shell_parse_argv(cmd, NULL, &argv, &err)) {
+        g_free(cmd);
+        GTask *task = g_task_new(NULL, NULL, callback, user_data);
+        g_task_return_error(task, err);
+        g_object_unref(task);
+        return;
+    }
     g_free(cmd);
+
+    GSubprocessLauncher *launcher = g_subprocess_launcher_new(
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+    GSubprocess *proc = g_subprocess_launcher_spawnv(launcher,
+        (const char * const *)argv, &err);
+    g_object_unref(launcher);
+    g_strfreev(argv);
 
     GTask *task = g_task_new(NULL, NULL, callback, user_data);
 

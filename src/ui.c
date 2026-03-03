@@ -377,6 +377,7 @@ typedef struct {
     GtkWidget *terminal_size_spin;
     GtkWidget *line_numbers_check;
     GtkWidget *line_number_size_spin;
+    GtkWidget *line_height_spin;
     GtkWidget *theme_dropdown;
     const char *const *scheme_ids;
 } SettingsDialog;
@@ -386,21 +387,24 @@ static void on_settings_apply(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     SettingsDialog *sd = data;
     EdApp *app = sd->app;
 
+    const PangoFontDescription *ed_desc = gtk_font_dialog_button_get_font_desc(
+        GTK_FONT_DIALOG_BUTTON(sd->editor_font_entry));
     g_free(app->editor_font);
-    app->editor_font = g_strdup(gtk_editable_get_text(
-        GTK_EDITABLE(sd->editor_font_entry)));
+    app->editor_font = g_strdup(pango_font_description_get_family(ed_desc));
     app->editor_font_size = gtk_spin_button_get_value_as_int(
         GTK_SPIN_BUTTON(sd->editor_size_spin));
 
+    const PangoFontDescription *br_desc = gtk_font_dialog_button_get_font_desc(
+        GTK_FONT_DIALOG_BUTTON(sd->browser_font_entry));
     g_free(app->browser_font);
-    app->browser_font = g_strdup(gtk_editable_get_text(
-        GTK_EDITABLE(sd->browser_font_entry)));
+    app->browser_font = g_strdup(pango_font_description_get_family(br_desc));
     app->browser_font_size = gtk_spin_button_get_value_as_int(
         GTK_SPIN_BUTTON(sd->browser_size_spin));
 
+    const PangoFontDescription *tm_desc = gtk_font_dialog_button_get_font_desc(
+        GTK_FONT_DIALOG_BUTTON(sd->terminal_font_entry));
     g_free(app->terminal_font);
-    app->terminal_font = g_strdup(gtk_editable_get_text(
-        GTK_EDITABLE(sd->terminal_font_entry)));
+    app->terminal_font = g_strdup(pango_font_description_get_family(tm_desc));
     app->terminal_font_size = gtk_spin_button_get_value_as_int(
         GTK_SPIN_BUTTON(sd->terminal_size_spin));
 
@@ -408,6 +412,8 @@ static void on_settings_apply(GtkButton *btn G_GNUC_UNUSED, gpointer data)
         GTK_CHECK_BUTTON(sd->line_numbers_check));
     app->line_number_font_size = gtk_spin_button_get_value_as_int(
         GTK_SPIN_BUTTON(sd->line_number_size_spin));
+    app->line_height = gtk_spin_button_get_value(
+        GTK_SPIN_BUTTON(sd->line_height_spin));
 
     guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(sd->theme_dropdown));
     if (sd->scheme_ids && sd->scheme_ids[sel]) {
@@ -440,16 +446,22 @@ static GtkWidget *make_font_row(GtkGrid *grid, int row, const char *label_text,
     gtk_widget_add_css_class(lbl, "dim-label");
     gtk_grid_attach(grid, lbl, 0, row, 1, 1);
 
-    GtkWidget *font_entry = gtk_entry_new();
-    gtk_editable_set_text(GTK_EDITABLE(font_entry), font_val);
-    gtk_widget_set_hexpand(font_entry, TRUE);
-    gtk_grid_attach(grid, font_entry, 1, row, 1, 1);
+    /* font chooser button (GtkFontDialogButton, GTK 4.14+) */
+    GtkFontDialog *fd = gtk_font_dialog_new();
+    GtkWidget *font_btn = gtk_font_dialog_button_new(fd);
+    PangoFontDescription *desc = pango_font_description_from_string(font_val);
+    pango_font_description_set_size(desc, size_val * PANGO_SCALE);
+    gtk_font_dialog_button_set_font_desc(
+        GTK_FONT_DIALOG_BUTTON(font_btn), desc);
+    pango_font_description_free(desc);
+    gtk_widget_set_hexpand(font_btn, TRUE);
+    gtk_grid_attach(grid, font_btn, 1, row, 1, 1);
 
     GtkWidget *size_spin = gtk_spin_button_new_with_range(6, 72, 1);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(size_spin), size_val);
     gtk_grid_attach(grid, size_spin, 2, row, 1, 1);
 
-    *out_font = font_entry;
+    *out_font = font_btn;
     *out_size = size_spin;
     return lbl;
 }
@@ -511,6 +523,15 @@ void show_settings_dialog(EdApp *app)
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(sd->line_number_size_spin),
                               app->line_number_font_size);
     gtk_box_append(GTK_BOX(ln_box), sd->line_number_size_spin);
+
+    GtkWidget *lh_lbl = gtk_label_new("Line height");
+    gtk_widget_add_css_class(lh_lbl, "dim-label");
+    gtk_box_append(GTK_BOX(ln_box), lh_lbl);
+    sd->line_height_spin = gtk_spin_button_new_with_range(0.8, 3.0, 0.1);
+    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(sd->line_height_spin), 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(sd->line_height_spin),
+                              app->line_height);
+    gtk_box_append(GTK_BOX(ln_box), sd->line_height_spin);
     gtk_box_append(GTK_BOX(vbox), ln_box);
 
     /* theme dropdown */
@@ -803,6 +824,7 @@ int main(int argc, char *argv[])
     app.terminal_font_size = 11;
     app.show_line_numbers = TRUE;
     app.line_number_font_size = 11;
+    app.line_height = 1.2;
     app.style_scheme = g_strdup("classic");
 
     GtkApplication *gtkapp = gtk_application_new("com.ed.ide",

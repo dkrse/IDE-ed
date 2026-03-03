@@ -76,11 +76,11 @@ All SSH commands multiplex over the single authenticated ControlMaster connectio
 - **SSH via ControlMaster + SSH_ASKPASS** — password entered in dialog, no terminal interaction needed
 - **Lazy directory loading** — children populated on first expand
 - **inotify auto-refresh** — file browser watches CWD via Linux inotify, debounced (skipped for SSH)
-- **Async remote directory expand** — subdirectories loaded via `ssh_run_async` with placeholder
+- **Async remote directory expand** — subdirectories loaded via `ssh_run_async` (argv-based, no local shell) with placeholder
 - **CSS theming** — light theme, all colors in CSS providers
 - **Font zoom via CSS** — dynamic GtkCssProvider swap on Ctrl+/-
 - **Tabbed terminals** — multiple VTE terminals in a GtkNotebook
-- **Settings dialog** — configurable fonts for editor, file browser, terminal, line numbers, and style scheme
+- **Settings dialog** — configurable fonts (system font chooser), line height, line numbers, and style scheme
 - **Status bar** — shows current language and cursor position
 - **Smart indenter** — GtkSourceIndenter for auto-indent on Enter (brace blocks, continuation lines)
 - **Large file protection** — disables highlighting >10 MB, refuses to open >50 MB
