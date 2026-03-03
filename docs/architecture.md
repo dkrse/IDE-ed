@@ -2,7 +2,7 @@
 
 ## Overview
 
-ed is a modular GTK4 IDE written in C, split across 6 source files with a shared header. It features three panels: file browser, tabbed text editor (GtkSourceView), and tabbed VTE terminal. It supports SSH remote editing with password-based authentication.
+ed is a modular GTK4 IDE written in C, split across 7 source files with a shared header. It features three panels: file browser, tabbed text editor (GtkSourceView), and tabbed VTE terminal. It supports SSH remote editing with password-based authentication.
 
 ## Layout
 
@@ -26,12 +26,13 @@ ed is a modular GTK4 IDE written in C, split across 6 source files with a shared
 
 ```
 src/
-├── ed.h             Shared header (EdApp, TabInfo, EdFileItem, forward declarations)
-├── ui.c             CSS (light theme), menubar, key bindings, settings dialog, activate, main
-├── editor.c         Tab management, file I/O, GtkSourceView, font/line-number settings
-├── file_browser.c   EdFileItem GObject, GtkTreeListModel, populate local/remote, apply_browser_font
+├── ed.h             Shared header (EdApp, TabInfo, EdFileItem, EdIndenter, forward declarations)
+├── ui.c             CSS (light theme), menubar, key bindings, settings dialog, status bar, activate, main
+├── editor.c         Tab management, file I/O, GtkSourceView, font/line-number settings, style schemes
+├── file_browser.c   EdFileItem GObject, GtkTreeListModel, populate local/remote, inotify auto-refresh
 ├── terminal.c       Tabbed VTE terminals, spawn shell, child-exited handler, apply_terminal_font
-└── ssh.c            SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session
+├── ssh.c            SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, async SSH
+└── indenter.c       EdIndenter GtkSourceIndenter — smart auto-indent (braces, continuation)
 ```
 
 ## Menu Structure
@@ -74,7 +75,12 @@ All SSH commands multiplex over the single authenticated ControlMaster connectio
 - **GtkSourceView** — line numbers, syntax highlighting ready
 - **SSH via ControlMaster + SSH_ASKPASS** — password entered in dialog, no terminal interaction needed
 - **Lazy directory loading** — children populated on first expand
+- **inotify auto-refresh** — file browser watches CWD via Linux inotify, debounced (skipped for SSH)
+- **Async remote directory expand** — subdirectories loaded via `ssh_run_async` with placeholder
 - **CSS theming** — light theme, all colors in CSS providers
 - **Font zoom via CSS** — dynamic GtkCssProvider swap on Ctrl+/-
 - **Tabbed terminals** — multiple VTE terminals in a GtkNotebook
-- **Settings dialog** — configurable fonts for editor, file browser, terminal, and line numbers
+- **Settings dialog** — configurable fonts for editor, file browser, terminal, line numbers, and style scheme
+- **Status bar** — shows current language and cursor position
+- **Smart indenter** — GtkSourceIndenter for auto-indent on Enter (brace blocks, continuation lines)
+- **Large file protection** — disables highlighting >10 MB, refuses to open >50 MB

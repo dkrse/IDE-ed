@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 — 2026-03-03
+
+### Changed
+- File browser auto-refresh replaced polling (`g_timeout_add`) with **inotify** for immediate filesystem change detection (local only, skipped for SSH)
+- Editor tabs switched from `GArray` (value type) to `GPtrArray` (heap-allocated `TabInfo`)
+- Fixed memory leak in `update_tab_label` (`g_path_get_basename` result now freed)
+
+### Added
+- **Status bar** — shows current language and cursor position (line:column)
+- **Style scheme selector** in settings dialog — choose GtkSourceView themes
+- **Smart auto-indent** (`EdIndenter`) — GtkSourceIndenter that handles brace blocks and continuation lines
+- **Async SSH directory expand** — subdirectories load in background with "Loading…" placeholder via `ssh_run_async`
+- **Large file protection** — disables syntax highlighting for files >10 MB, refuses to open files >50 MB
+
 ## 0.2.0 — 2026-03-03
 
 ### Changed

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 /* ── EdFileItem GObject ───────────────────────────────────────────── */
 
@@ -56,9 +57,17 @@ typedef struct {
     GListStore *file_store;     /* root-level items */
     GtkTreeListModel *tree_model;
     GtkWidget *file_header_label;
+    int inotify_fd;                  /* inotify file descriptor */
+    int inotify_wd;                  /* inotify watch descriptor */
+    guint inotify_source_id;         /* GLib IO watch source */
+    guint dir_debounce_id;           /* debounce timer */
 
     /* editor notebook */
     GtkWidget *notebook;
+
+    /* status bar */
+    GtkWidget *statusbar;
+    GtkWidget *lang_label;
 
     /* terminal */
     GtkWidget *term_box;        /* outer box with header */
@@ -82,18 +91,29 @@ typedef struct {
     int   terminal_font_size;
     gboolean show_line_numbers;
     int   line_number_font_size;
+    char *style_scheme;
 
     /* tabs */
-    GArray *tabs;
+    GPtrArray *tabs;
 } EdApp;
 
 /* ── ssh.c ─────────────────────────────────────────────────────────── */
 
 char       *ssh_build_cmd(EdApp *app, const char *remote_cmd);
 char       *ssh_run(EdApp *app, const char *remote_cmd);
+void        ssh_run_async(EdApp *app, const char *remote_cmd,
+                          GAsyncReadyCallback callback, gpointer user_data);
+char       *ssh_run_async_finish(GAsyncResult *result, GError **error);
 void        ssh_stop_master(EdApp *app);
 void        show_ssh_dialog(EdApp *app);
 void        spawn_ssh_session(EdApp *app);
+
+/* ── indenter.c ────────────────────────────────────────────────────── */
+
+#define ED_TYPE_INDENTER (ed_indenter_get_type())
+G_DECLARE_FINAL_TYPE(EdIndenter, ed_indenter, ED, INDENTER, GObject)
+
+EdIndenter *ed_indenter_new(void);
 
 /* ── editor.c ──────────────────────────────────────────────────────── */
 
@@ -107,6 +127,8 @@ void        open_file_in_tab(EdApp *app, const char *filepath);
 void        open_remote_file_in_tab(EdApp *app, const char *filepath);
 void        save_current_tab(EdApp *app);
 void        apply_editor_settings(EdApp *app);
+void        apply_style_scheme(EdApp *app);
+void        update_statusbar(EdApp *app);
 void        open_file_dialog(EdApp *app);
 
 /* ── file_browser.c ────────────────────────────────────────────────── */

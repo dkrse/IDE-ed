@@ -1,4 +1,7 @@
 #include "ed.h"
+#include <errno.h>
+#include <glib-unix.h>
+#include <sys/inotify.h>
 
 /* ── EdFileItem GObject implementation ─────────────────────────────── */
 
@@ -128,6 +131,74 @@ void populate_file_store_remote(EdApp *app, const char *dirpath,
     g_free(output);
 }
 
+/* ── Async remote directory expand ──────────────────────────────────── */
+
+typedef struct {
+    EdApp *app;
+    EdFileItem *item; /* ref held */
+} AsyncDirCtx;
+
+static void on_remote_dir_finish(GObject *source G_GNUC_UNUSED,
+                                 GAsyncResult *result, gpointer data)
+{
+    AsyncDirCtx *ctx = data;
+    GError *err = NULL;
+    char *output = ssh_run_async_finish(result, &err);
+
+    /* remove placeholder */
+    g_list_store_remove_all(ctx->item->children);
+
+    if (!output) {
+        g_warning("Remote ls failed: %s", err ? err->message : "unknown");
+        g_clear_error(&err);
+        goto out;
+    }
+
+    /* parse output — same logic as populate_file_store_remote */
+    char *resolved_dir = NULL;
+    char **lines = g_strsplit(output, "\n", -1);
+    int listing_start = 0;
+
+    for (int i = 0; lines[i]; i++) {
+        if (strcmp(lines[i], "---") == 0) {
+            listing_start = i + 1;
+            break;
+        }
+        if (i == 0 && lines[i][0])
+            resolved_dir = g_strdup(lines[i]);
+    }
+
+    if (resolved_dir) {
+        for (int i = listing_start; lines[i] && lines[i][0]; i++) {
+            char *entry = lines[i];
+            gboolean is_dir = FALSE;
+            size_t len = strlen(entry);
+            if (len > 0 && entry[len - 1] == '/') {
+                is_dir = TRUE;
+                entry[len - 1] = '\0';
+            }
+            if (entry[0] == '.' || entry[0] == '\0') continue;
+
+            char *fullpath = g_strdup_printf("%s/%s", resolved_dir, entry);
+            EdFileItem *child = ed_file_item_new(
+                is_dir ? "folder-symbolic" : NULL,
+                entry, fullpath, is_dir);
+            g_list_store_append(ctx->item->children, child);
+            g_object_unref(child);
+            g_free(fullpath);
+        }
+        g_list_store_sort(ctx->item->children, cmp_file_items, NULL);
+        g_free(resolved_dir);
+    }
+
+    g_strfreev(lines);
+    g_free(output);
+
+out:
+    g_object_unref(ctx->item);
+    g_free(ctx);
+}
+
 /* Create children model callback for GtkTreeListModel */
 static GListModel *create_children_model(gpointer item_ptr, gpointer data)
 {
@@ -141,11 +212,24 @@ static GListModel *create_children_model(gpointer item_ptr, gpointer data)
         item->children = g_list_store_new(ED_TYPE_FILE_ITEM);
 
     if (!item->loaded) {
-        if (app->ssh_connected)
-            populate_file_store_remote(app, item->path, item->children);
-        else
-            populate_file_store(app, item->path, item->children);
         item->loaded = TRUE;
+        if (app->ssh_connected) {
+            /* add placeholder */
+            EdFileItem *ph = ed_file_item_new(NULL, "Loading…", "", FALSE);
+            g_list_store_append(item->children, ph);
+            g_object_unref(ph);
+
+            AsyncDirCtx *ctx = g_new0(AsyncDirCtx, 1);
+            ctx->app = app;
+            ctx->item = g_object_ref(item);
+
+            char *remote_cmd = g_strdup_printf(
+                "cd %s && pwd && echo '---' && ls -1pA", item->path);
+            ssh_run_async(app, remote_cmd, on_remote_dir_finish, ctx);
+            g_free(remote_cmd);
+        } else {
+            populate_file_store(app, item->path, item->children);
+        }
     }
 
     return G_LIST_MODEL(g_object_ref(item->children));
@@ -259,6 +343,11 @@ static void on_factory_unbind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     gtk_tree_expander_set_list_row(GTK_TREE_EXPANDER(expander), NULL);
 }
 
+/* ── Refresh & inotify auto-refresh ─────────────────────────────────── */
+
+static void stop_dir_monitor(EdApp *app);
+static void start_dir_monitor(EdApp *app);
+
 void refresh_file_browser(EdApp *app)
 {
     g_list_store_remove_all(app->file_store);
@@ -270,11 +359,106 @@ void refresh_file_browser(EdApp *app)
         populate_file_store_remote(app, "~", app->file_store);
     } else {
         char *cwd = g_get_current_dir();
-        const char *basename = g_path_get_basename(cwd);
+        char *basename = g_path_get_basename(cwd);
         gtk_label_set_text(GTK_LABEL(app->file_header_label), basename);
+        g_free(basename);
         populate_file_store(app, cwd, app->file_store);
         g_free(cwd);
     }
+
+    /* restart monitor for current state (local vs remote) */
+    stop_dir_monitor(app);
+    start_dir_monitor(app);
+}
+
+static gboolean on_debounce_refresh(gpointer data)
+{
+    EdApp *app = data;
+    app->dir_debounce_id = 0;
+
+    g_list_store_remove_all(app->file_store);
+    char *cwd = g_get_current_dir();
+    populate_file_store(app, cwd, app->file_store);
+    g_free(cwd);
+
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_inotify_event(int fd, GIOCondition cond G_GNUC_UNUSED,
+                                  gpointer data)
+{
+    EdApp *app = data;
+
+    /* drain the inotify fd */
+    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    ssize_t len;
+    while ((len = read(fd, buf, sizeof(buf))) > 0) {
+        /* just drain — we only care that something changed */
+    }
+
+    g_message("inotify: change detected");
+
+    /* debounce: reset timer on each batch */
+    if (app->dir_debounce_id)
+        g_source_remove(app->dir_debounce_id);
+    app->dir_debounce_id = g_timeout_add(300, on_debounce_refresh, app);
+
+    return G_SOURCE_CONTINUE;
+}
+
+static void stop_dir_monitor(EdApp *app)
+{
+    if (app->dir_debounce_id) {
+        g_source_remove(app->dir_debounce_id);
+        app->dir_debounce_id = 0;
+    }
+    if (app->inotify_source_id) {
+        g_source_remove(app->inotify_source_id);
+        app->inotify_source_id = 0;
+    }
+    if (app->inotify_wd >= 0 && app->inotify_fd >= 0) {
+        inotify_rm_watch(app->inotify_fd, app->inotify_wd);
+        app->inotify_wd = -1;
+    }
+    if (app->inotify_fd >= 0) {
+        close(app->inotify_fd);
+        app->inotify_fd = -1;
+    }
+}
+
+static void start_dir_monitor(EdApp *app)
+{
+    if (app->ssh_connected)
+        return;
+
+    app->inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (app->inotify_fd < 0) {
+        g_warning("inotify_init1 failed: %s", g_strerror(errno));
+        return;
+    }
+
+    char *cwd = g_get_current_dir();
+    app->inotify_wd = inotify_add_watch(app->inotify_fd, cwd,
+        IN_CREATE | IN_DELETE | IN_MOVE | IN_MOVED_FROM | IN_MOVED_TO);
+    if (app->inotify_wd < 0) {
+        g_warning("inotify_add_watch failed for %s: %s", cwd, g_strerror(errno));
+        close(app->inotify_fd);
+        app->inotify_fd = -1;
+        g_free(cwd);
+        return;
+    }
+
+    app->inotify_source_id = g_unix_fd_add(app->inotify_fd, G_IO_IN,
+                                            on_inotify_event, app);
+
+    g_message("inotify: watching %s (fd=%d wd=%d)",
+              cwd, app->inotify_fd, app->inotify_wd);
+    g_free(cwd);
+}
+
+static void on_refresh_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    refresh_file_browser((EdApp *)data);
 }
 
 void build_file_browser(EdApp *app)
@@ -283,8 +467,16 @@ void build_file_browser(EdApp *app)
     gtk_widget_add_css_class(app->file_panel, "file-panel");
     gtk_widget_set_size_request(app->file_panel, 220, -1);
 
-    /* header */
+    /* header with refresh button */
     GtkWidget *header = make_panel_header("Explorer", &app->file_header_label);
+    GtkWidget *refresh_btn = gtk_button_new_from_icon_name("view-refresh-symbolic");
+    gtk_widget_add_css_class(refresh_btn, "flat");
+    gtk_widget_add_css_class(refresh_btn, "tab-close-btn");
+    gtk_widget_set_margin_end(refresh_btn, 4);
+    gtk_widget_set_halign(refresh_btn, GTK_ALIGN_END);
+    gtk_widget_set_hexpand(refresh_btn, TRUE);
+    g_signal_connect(refresh_btn, "clicked", G_CALLBACK(on_refresh_clicked), app);
+    gtk_box_append(GTK_BOX(header), refresh_btn);
     gtk_box_append(GTK_BOX(app->file_panel), header);
 
     /* list store of EdFileItem */
@@ -332,10 +524,14 @@ void build_file_browser(EdApp *app)
 
     /* set header to current dir basename */
     char *cwd = g_get_current_dir();
-    gtk_label_set_text(GTK_LABEL(app->file_header_label),
-                       g_path_get_basename(cwd));
+    char *basename = g_path_get_basename(cwd);
+    gtk_label_set_text(GTK_LABEL(app->file_header_label), basename);
+    g_free(basename);
     populate_file_store(app, cwd, app->file_store);
+
     g_free(cwd);
+
+    start_dir_monitor(app);
 }
 
 void apply_browser_font(EdApp *app)

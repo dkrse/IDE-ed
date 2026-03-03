@@ -34,6 +34,58 @@ char *ssh_run(EdApp *app, const char *remote_cmd)
     return out;
 }
 
+/* ── Async SSH command ──────────────────────────────────────────────── */
+
+static void on_ssh_async_finish(GObject *source, GAsyncResult *result,
+                                gpointer data)
+{
+    GSubprocess *proc = G_SUBPROCESS(source);
+    GTask *task = G_TASK(data);
+    GError *err = NULL;
+    char *stdout_buf = NULL;
+
+    if (!g_subprocess_communicate_utf8_finish(proc, result,
+                                              &stdout_buf, NULL, &err)) {
+        g_task_return_error(task, err);
+    } else if (!g_subprocess_get_successful(proc)) {
+        g_free(stdout_buf);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
+                                "SSH command exited with error");
+    } else {
+        g_task_return_pointer(task, stdout_buf, g_free);
+    }
+    g_object_unref(task);
+}
+
+void ssh_run_async(EdApp *app, const char *remote_cmd,
+                   GAsyncReadyCallback callback, gpointer user_data)
+{
+    char *cmd = ssh_build_cmd(app, remote_cmd);
+    GError *err = NULL;
+
+    GSubprocess *proc = g_subprocess_new(
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+        &err, "sh", "-c", cmd, NULL);
+    g_free(cmd);
+
+    GTask *task = g_task_new(NULL, NULL, callback, user_data);
+
+    if (!proc) {
+        g_task_return_error(task, err);
+        g_object_unref(task);
+        return;
+    }
+
+    g_subprocess_communicate_utf8_async(proc, NULL, NULL,
+                                         on_ssh_async_finish, task);
+    g_object_unref(proc);
+}
+
+char *ssh_run_async_finish(GAsyncResult *result, GError **error)
+{
+    return g_task_propagate_pointer(G_TASK(result), error);
+}
+
 void ssh_stop_master(EdApp *app)
 {
     if (!app->ssh_ctl_path) return;

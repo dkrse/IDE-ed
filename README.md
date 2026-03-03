@@ -15,11 +15,12 @@ A lightweight GTK4 IDE with SSH remote editing.
 
 ## Features
 
-- **File browser** — GtkTreeListModel, single-click navigation, lazy directory loading
-- **Tabbed editor** — GtkSourceView with line numbers, multiple files, modified indicator
+- **File browser** — GtkTreeListModel, single-click navigation, lazy directory loading, inotify auto-refresh
+- **Tabbed editor** — GtkSourceView with line numbers, syntax highlighting, style scheme selection, smart auto-indent
 - **Tabbed terminals** — multiple VTE terminals with add/close
-- **SSH remote editing** — browse, open, and save files on remote servers
-- **Settings dialog** — configurable fonts for editor, file browser, terminal, and line numbers
+- **SSH remote editing** — browse, open, and save files on remote servers (async directory loading)
+- **Settings dialog** — configurable fonts, line numbers, style scheme
+- **Status bar** — current language and cursor position
 - **Light theme** — clean white/gray UI
 
 ## Dependencies

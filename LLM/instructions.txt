@@ -130,3 +130,48 @@ ninja: build stopped: subcommand failed.
 - line numbers nemaju velkost pisma ktore je v okne nastavenia, ked zmenim na lubovolne velkosti pisma, stale bude rovnake;
 
 - aktualizuj mi docs/architecture.md, docs/changelog.md, claude.md, readme.md;
+
+-- ver. 0.3
+
+- analyzuj aplikaciu z hladiska rychlosti, alokacie pamate a otvarani velkych suborov - aby bola aplikacia, na tie veci prisposobena, skus sa na toto pozriet komplexne.
+
+- analyzuj aplikaciu z hladiska rychlosti, sviznosti, optimalizovanej alokacie pamate a otvarani velkych suborov - aby bola aplikacia, na tie veci prisposobena, skus sa na toto
+  pozriet komplexne.
+
+- pridat vyber temy a na zaklade suboru pouzit syntax highlighter;
+
+- dobre, este pridaj spodnu listu, tam potom daj info na pravo aky je to subor, C, Python, Plain Text, ... atd. podla standardov;
+
+- napriklad, ked otvorim python file, tak by mal editor, robit tab osadenie ked sa pise kod;
+
+- je mozne aj pridat presnejsie veci pre dane jazyky? lebo ten indent nefunguje celkom dobre;
+
+- problem je class, funkcia, indent ide na zaciatok riadku, neda sa najst nieco co uz je implementovane pre viacero jazykov?
+
+- tiez ked sa zmeni file browser, inak povedane, nech sa aktualizuje nejakym sposobom ak tam pribudne ubudne subor/adresar;
+
+- nech ale automaticky zistije a aktualizuje zoznam, ale nech to zatazuje minimalne system;
+
+- nejak sa nezobrazuje zmena, pridam subor mimo a neobjavi sa v zozname;
+
+- nefunguje, najprv pridaj refresh ikonku, potom, ked to bude fungovat tak aktualizacia - da kazdych x, x>0, sekund;
+
+- refresh funguje, ale po 5s automatika nefunguje;
+
+- dobre, ale este treba sledovat aj premenovanie suboru;
+
+- premenovanie stale nefunguje, len ked sa da refresh manualne;
+
+- teraz uz nefunguje ani remove, ani rename ani create;
+
+- teraz je to zle, lebo nieco rozkliknem a ono to po automatickom refresh pozatvara vsetky adresare;
+
+- nefunguje ani remove, ani rename ani create;
+
+- stale to nefunguje, nenacita automaticky zmeny suborov v danom adresary;
+
+- nefunguje to, na uplnom zaciatku nefungovalo len premenovanie, ostatne veci fungovali, teraz uz nefunguje nic;
+
+- nefunguje to, skus sa na to lepsie pozriet, v niecom je problem;
+
+- je tam stale problem, ale neries aktualne, aktualizuj mi docs/architecture.md, docs/changelog.md, claude.md, readme.md;

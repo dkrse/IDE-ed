@@ -1,4 +1,5 @@
 #include "ed.h"
+#include <sys/inotify.h>
 
 /* ── CSS — Zed One Dark inspired ───────────────────────────────────── */
 
@@ -183,6 +184,18 @@ void load_css(void)
         "  color: #333333;"
         "}"
 
+        /* -- status bar -- */
+        ".statusbar {"
+        "  background-color: #e8e8e8;"
+        "  border-top: 1px solid #d0d0d0;"
+        "  min-height: 24px;"
+        "  padding: 2px 12px;"
+        "}"
+        ".statusbar label {"
+        "  font-size: 12px;"
+        "  color: #666666;"
+        "}"
+
         /* -- scrollbars -- */
         "scrollbar slider {"
         "  background-color: #c0c0c0;"
@@ -278,6 +291,14 @@ void build_toolbar(EdApp *app G_GNUC_UNUSED, GtkWidget *box G_GNUC_UNUSED)
     /* toolbar removed — all actions are in the menubar */
 }
 
+static void on_notebook_switch_page(GtkNotebook *nb G_GNUC_UNUSED,
+                                    GtkWidget *page G_GNUC_UNUSED,
+                                    guint page_num G_GNUC_UNUSED,
+                                    gpointer data)
+{
+    update_statusbar((EdApp *)data);
+}
+
 void build_editor(EdApp *app)
 {
     app->notebook = gtk_notebook_new();
@@ -285,6 +306,9 @@ void build_editor(EdApp *app)
     gtk_widget_set_vexpand(app->notebook, TRUE);
     gtk_widget_set_hexpand(app->notebook, TRUE);
     gtk_widget_add_css_class(app->notebook, "editor-notebook");
+
+    g_signal_connect(app->notebook, "switch-page",
+                     G_CALLBACK(on_notebook_switch_page), app);
 
     add_new_tab(app, NULL);
 }
@@ -353,6 +377,8 @@ typedef struct {
     GtkWidget *terminal_size_spin;
     GtkWidget *line_numbers_check;
     GtkWidget *line_number_size_spin;
+    GtkWidget *theme_dropdown;
+    const char *const *scheme_ids;
 } SettingsDialog;
 
 static void on_settings_apply(GtkButton *btn G_GNUC_UNUSED, gpointer data)
@@ -383,7 +409,14 @@ static void on_settings_apply(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     app->line_number_font_size = gtk_spin_button_get_value_as_int(
         GTK_SPIN_BUTTON(sd->line_number_size_spin));
 
+    guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(sd->theme_dropdown));
+    if (sd->scheme_ids && sd->scheme_ids[sel]) {
+        g_free(app->style_scheme);
+        app->style_scheme = g_strdup(sd->scheme_ids[sel]);
+    }
+
     apply_editor_settings(app);
+    apply_style_scheme(app);
     apply_browser_font(app);
     apply_terminal_font(app);
 
@@ -479,6 +512,34 @@ void show_settings_dialog(EdApp *app)
                               app->line_number_font_size);
     gtk_box_append(GTK_BOX(ln_box), sd->line_number_size_spin);
     gtk_box_append(GTK_BOX(vbox), ln_box);
+
+    /* theme dropdown */
+    GtkWidget *theme_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *theme_lbl = gtk_label_new("Theme");
+    gtk_widget_add_css_class(theme_lbl, "dim-label");
+    gtk_box_append(GTK_BOX(theme_box), theme_lbl);
+
+    GtkSourceStyleSchemeManager *sm = gtk_source_style_scheme_manager_get_default();
+    sd->scheme_ids = gtk_source_style_scheme_manager_get_scheme_ids(sm);
+    guint n_schemes = 0;
+    guint active_idx = 0;
+    for (const char *const *p = sd->scheme_ids; p && *p; p++) {
+        if (g_strcmp0(*p, app->style_scheme) == 0)
+            active_idx = n_schemes;
+        n_schemes++;
+    }
+    /* build display names */
+    const char **names = g_new0(const char *, n_schemes + 1);
+    for (guint i = 0; i < n_schemes; i++) {
+        GtkSourceStyleScheme *s = gtk_source_style_scheme_manager_get_scheme(sm, sd->scheme_ids[i]);
+        names[i] = gtk_source_style_scheme_get_name(s);
+    }
+    sd->theme_dropdown = gtk_drop_down_new_from_strings(names);
+    g_free(names);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(sd->theme_dropdown), active_idx);
+    gtk_widget_set_hexpand(sd->theme_dropdown, TRUE);
+    gtk_box_append(GTK_BOX(theme_box), sd->theme_dropdown);
+    gtk_box_append(GTK_BOX(vbox), theme_box);
 
     /* buttons */
     GtkWidget *btn_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -689,6 +750,7 @@ static void activate(GtkApplication *gtkapp, gpointer data)
     build_toolbar(app, vbox);
     build_file_browser(app);
     build_editor(app);
+    apply_style_scheme(app);
     build_terminal(app);
 
     /* inner paned: editor (top) | terminal (bottom) */
@@ -713,6 +775,16 @@ static void activate(GtkApplication *gtkapp, gpointer data)
     gtk_widget_set_vexpand(app->outer_paned, TRUE);
     gtk_box_append(GTK_BOX(vbox), app->outer_paned);
 
+    /* status bar */
+    app->statusbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(app->statusbar, "statusbar");
+    app->lang_label = gtk_label_new("Plain Text");
+    gtk_widget_set_halign(app->lang_label, GTK_ALIGN_END);
+    gtk_widget_set_hexpand(app->lang_label, TRUE);
+    gtk_box_append(GTK_BOX(app->statusbar), app->lang_label);
+    gtk_box_append(GTK_BOX(vbox), app->statusbar);
+
+    update_statusbar(app);
     gtk_window_present(GTK_WINDOW(app->window));
 }
 
@@ -721,7 +793,7 @@ static void activate(GtkApplication *gtkapp, gpointer data)
 int main(int argc, char *argv[])
 {
     EdApp app = {0};
-    app.tabs = g_array_new(FALSE, TRUE, sizeof(TabInfo));
+    app.tabs = g_ptr_array_new();
     app.ssh_port = 22;
     app.editor_font = g_strdup("Monospace");
     app.editor_font_size = 15;
@@ -731,6 +803,7 @@ int main(int argc, char *argv[])
     app.terminal_font_size = 11;
     app.show_line_numbers = TRUE;
     app.line_number_font_size = 11;
+    app.style_scheme = g_strdup("classic");
 
     GtkApplication *gtkapp = gtk_application_new("com.ed.ide",
                                                   G_APPLICATION_DEFAULT_FLAGS);
@@ -742,17 +815,27 @@ int main(int argc, char *argv[])
         ssh_stop_master(&app);
 
     for (guint i = 0; i < app.tabs->len; i++) {
-        TabInfo *t = &g_array_index(app.tabs, TabInfo, i);
+        TabInfo *t = g_ptr_array_index(app.tabs, i);
         g_free(t->filepath);
+        g_free(t);
     }
-    g_array_free(app.tabs, TRUE);
+    g_ptr_array_free(app.tabs, TRUE);
     g_free(app.ssh_host);
     g_free(app.ssh_user);
     g_free(app.ssh_ctl_path);
     g_free(app.ssh_askpass_path);
+    if (app.dir_debounce_id)
+        g_source_remove(app.dir_debounce_id);
+    if (app.inotify_source_id)
+        g_source_remove(app.inotify_source_id);
+    if (app.inotify_wd >= 0 && app.inotify_fd >= 0)
+        inotify_rm_watch(app.inotify_fd, app.inotify_wd);
+    if (app.inotify_fd >= 0)
+        close(app.inotify_fd);
     g_free(app.editor_font);
     g_free(app.browser_font);
     g_free(app.terminal_font);
+    g_free(app.style_scheme);
     g_object_unref(gtkapp);
 
     return status;

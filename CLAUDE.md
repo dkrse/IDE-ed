@@ -19,9 +19,10 @@ make clean    # remove build directory
 - `src/ed.h` — shared header (types, forward declarations)
 - `src/ui.c` — CSS (light theme), menubar, key bindings, settings dialog, activate, main
 - `src/editor.c` — tabs, file I/O, GtkSourceView, font/line-number settings
-- `src/file_browser.c` — EdFileItem GObject, GtkTreeListModel, local/remote populate
+- `src/file_browser.c` — EdFileItem GObject, GtkTreeListModel, local/remote populate, inotify auto-refresh
 - `src/terminal.c` — tabbed VTE terminals, spawn shell, child-exited handler
-- `src/ssh.c` — SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session
+- `src/ssh.c` — SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, async SSH
+- `src/indenter.c` — EdIndenter GtkSourceIndenter (smart auto-indent)
 - See `docs/architecture.md` for layout and SSH flow
 
 ### Conventions
@@ -32,6 +33,8 @@ make clean    # remove build directory
 - SSH: ControlMaster multiplexing, password via SSH_ASKPASS (no terminal interaction)
 - File browser: `GtkListView` + `GtkTreeListModel` + `EdFileItem` GObject, single-click/Enter to open
 - Editor: `GtkSourceView` with line numbers, `gutterrenderer` CSS node for gutter font
+- File browser auto-refresh: inotify (`sys/inotify.h`) + `g_unix_fd_add` + debounce, skipped for SSH
+- Smart indent: `EdIndenter` implements `GtkSourceIndenter` interface
 
 ### Key Files
 - `src/ed.h` — shared header
