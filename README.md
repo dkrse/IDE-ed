@@ -3,35 +3,36 @@
 A lightweight GTK4 IDE with SSH remote editing.
 
 ```
-┌─────────────────────────────────────────────┐
-│ Toolbar: [Files] [Terminal]    [SSH] [Disc.] │
-├──────────┬──────────────────────────────────┤
-│ File     │  Tabbed Editor                   │
-│ Browser  │                                  │
-│          ├──────────────────────────────────┤
-│          │  Terminal                         │
-└──────────┴──────────────────────────────────┘
+┌─────────────────────────────────────────────────┐
+│ Menu: [File] [Edit] [View] [SSH]                │
+├──────────┬──────────────────────────────────────┤
+│ File     │  Tabbed Editor (GtkSourceView)       │
+│ Browser  │                                      │
+│          ├──────────────────────────────────────┤
+│          │  Tabbed Terminals                     │
+└──────────┴──────────────────────────────────────┘
 ```
 
 ## Features
 
-- **File browser** — single-click navigation, lazy directory loading
-- **Tabbed editor** — multiple files, modified indicator, monospace
-- **VTE terminal** — local shell or SSH session
+- **File browser** — GtkTreeListModel, single-click navigation, lazy directory loading
+- **Tabbed editor** — GtkSourceView with line numbers, multiple files, modified indicator
+- **Tabbed terminals** — multiple VTE terminals with add/close
 - **SSH remote editing** — browse, open, and save files on remote servers
-- **Zed-inspired dark theme**
+- **Settings dialog** — configurable fonts for editor, file browser, terminal, and line numbers
+- **Light theme** — clean white/gray UI
 
 ## Dependencies
 
 ```bash
-sudo apt install libgtk-4-dev libvte-2.91-gtk4-dev gcc make pkg-config
+sudo apt install libgtk-4-dev libvte-2.91-gtk4-dev libgtksourceview-5-dev gcc make pkg-config
 ```
 
 ## Build & Run
 
 ```bash
 make
-./ed
+./build/ed
 ```
 
 ## Keyboard Shortcuts
@@ -49,9 +50,9 @@ make
 
 ## SSH
 
-1. Click **SSH** in the toolbar
-2. Enter host, port, and username
-3. Authenticate in the terminal (password or key)
-4. File browser shows remote files, editor reads/saves remotely
+1. Menu → **SSH** → **Connect**
+2. Enter host, port, username, and password
+3. Connection is established automatically in the background
+4. File browser shows remote files, editor reads/saves remotely, terminal connects via SSH
 
 All operations use SSH ControlMaster — one authentication for everything.

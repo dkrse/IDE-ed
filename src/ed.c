@@ -4,6 +4,53 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+/* ── EdFileItem GObject ───────────────────────────────────────────── */
+
+#define ED_TYPE_FILE_ITEM (ed_file_item_get_type())
+G_DECLARE_FINAL_TYPE(EdFileItem, ed_file_item, ED, FILE_ITEM, GObject)
+
+struct _EdFileItem {
+    GObject parent_instance;
+    char *icon;
+    char *name;
+    char *path;
+    gboolean is_dir;
+    gboolean loaded;
+    GListStore *children; /* lazily created for directories */
+};
+
+G_DEFINE_TYPE(EdFileItem, ed_file_item, G_TYPE_OBJECT)
+
+static void ed_file_item_finalize(GObject *obj)
+{
+    EdFileItem *item = ED_FILE_ITEM(obj);
+    g_free(item->icon);
+    g_free(item->name);
+    g_free(item->path);
+    g_clear_object(&item->children);
+    G_OBJECT_CLASS(ed_file_item_parent_class)->finalize(obj);
+}
+
+static void ed_file_item_class_init(EdFileItemClass *klass)
+{
+    G_OBJECT_CLASS(klass)->finalize = ed_file_item_finalize;
+}
+
+static void ed_file_item_init(EdFileItem *self G_GNUC_UNUSED) {}
+
+static EdFileItem *ed_file_item_new(const char *icon, const char *name,
+                                     const char *path, gboolean is_dir)
+{
+    EdFileItem *item = g_object_new(ED_TYPE_FILE_ITEM, NULL);
+    item->icon = g_strdup(icon);
+    item->name = g_strdup(name);
+    item->path = g_strdup(path);
+    item->is_dir = is_dir;
+    item->loaded = FALSE;
+    item->children = NULL;
+    return item;
+}
+
 /* ── Types ─────────────────────────────────────────────────────────── */
 
 typedef struct {
@@ -30,8 +77,9 @@ typedef struct {
     /* file browser */
     GtkWidget *file_panel;      /* outer box with header */
     GtkWidget *file_scrolled;
-    GtkWidget *file_tree;
-    GtkTreeStore *file_store;
+    GtkWidget *file_tree;       /* GtkListView */
+    GListStore *file_store;     /* root-level items */
+    GtkTreeListModel *tree_model;
     GtkWidget *file_header_label;
 
     /* editor notebook */
@@ -59,10 +107,10 @@ typedef struct {
 
 /* ── Forward declarations ──────────────────────────────────────────── */
 
-static void     populate_file_tree(EdApp *app, const char *dirpath,
-                                   GtkTreeIter *parent);
-static void     populate_file_tree_remote(EdApp *app, const char *dirpath,
-                                          GtkTreeIter *parent);
+static void     populate_file_store(EdApp *app, const char *dirpath,
+                                    GListStore *store);
+static void     populate_file_store_remote(EdApp *app, const char *dirpath,
+                                           GListStore *store);
 static void     open_file_in_tab(EdApp *app, const char *filepath);
 static void     open_remote_file_in_tab(EdApp *app, const char *filepath);
 static void     save_current_tab(EdApp *app);
@@ -348,37 +396,20 @@ static void save_current_tab(EdApp *app)
 
 /* ── File Browser ──────────────────────────────────────────────────── */
 
-enum {
-    COL_ICON,
-    COL_NAME,
-    COL_PATH,
-    COL_LOADED,
-    NUM_COLS
-};
-
-static int cmp_tree_rows(GtkTreeModel *model,
-                         GtkTreeIter *a, GtkTreeIter *b,
-                         gpointer data G_GNUC_UNUSED)
+static int cmp_file_items(gconstpointer a, gconstpointer b,
+                          gpointer data G_GNUC_UNUSED)
 {
-    char *name_a = NULL, *name_b = NULL;
-    char *icon_a = NULL, *icon_b = NULL;
-    gtk_tree_model_get(model, a, COL_ICON, &icon_a, COL_NAME, &name_a, -1);
-    gtk_tree_model_get(model, b, COL_ICON, &icon_b, COL_NAME, &name_b, -1);
+    EdFileItem *ia = ED_FILE_ITEM((gpointer)a);
+    EdFileItem *ib = ED_FILE_ITEM((gpointer)b);
 
-    gboolean a_dir = icon_a && icon_a[0] != '\0';
-    gboolean b_dir = icon_b && icon_b[0] != '\0';
-    int ret;
-    if (a_dir && !b_dir) ret = -1;
-    else if (!a_dir && b_dir) ret = 1;
-    else ret = g_ascii_strcasecmp(name_a ? name_a : "", name_b ? name_b : "");
-
-    g_free(name_a); g_free(name_b);
-    g_free(icon_a); g_free(icon_b);
-    return ret;
+    if (ia->is_dir && !ib->is_dir) return -1;
+    if (!ia->is_dir && ib->is_dir) return 1;
+    return g_ascii_strcasecmp(ia->name ? ia->name : "",
+                              ib->name ? ib->name : "");
 }
 
-static void populate_file_tree(EdApp *app, const char *dirpath,
-                               GtkTreeIter *parent)
+static void populate_file_store(EdApp *app G_GNUC_UNUSED, const char *dirpath,
+                                GListStore *store)
 {
     GDir *dir = g_dir_open(dirpath, 0, NULL);
     if (!dir) return;
@@ -390,43 +421,27 @@ static void populate_file_tree(EdApp *app, const char *dirpath,
         char *fullpath = g_build_filename(dirpath, name, NULL);
         gboolean is_dir = g_file_test(fullpath, G_FILE_TEST_IS_DIR);
 
-        GtkTreeIter iter;
-        gtk_tree_store_append(app->file_store, &iter, parent);
-        gtk_tree_store_set(app->file_store, &iter,
-                           COL_ICON, is_dir ? "folder-symbolic" : NULL,
-                           COL_NAME, name,
-                           COL_PATH, fullpath,
-                           COL_LOADED, FALSE,
-                           -1);
-
-        if (is_dir) {
-            GtkTreeIter dummy;
-            gtk_tree_store_append(app->file_store, &dummy, &iter);
-            gtk_tree_store_set(app->file_store, &dummy,
-                               COL_NAME, "...",
-                               COL_PATH, "",
-                               COL_LOADED, FALSE,
-                               -1);
-        }
+        EdFileItem *item = ed_file_item_new(
+            is_dir ? "folder-symbolic" : NULL,
+            name, fullpath, is_dir);
+        g_list_store_append(store, item);
+        g_object_unref(item);
         g_free(fullpath);
     }
     g_dir_close(dir);
+
+    g_list_store_sort(store, cmp_file_items, NULL);
 }
 
-static void populate_file_tree_remote(EdApp *app, const char *dirpath,
-                                      GtkTreeIter *parent)
+static void populate_file_store_remote(EdApp *app, const char *dirpath,
+                                       GListStore *store)
 {
-    /*
-     * Use 'cd DIR && pwd' to resolve ~ and relative paths,
-     * then 'ls -1pA' for the listing.
-     */
     char *remote_cmd = g_strdup_printf(
         "cd %s && pwd && echo '---' && ls -1pA", dirpath);
     char *output = ssh_run(app, remote_cmd);
     g_free(remote_cmd);
     if (!output) return;
 
-    /* first line = resolved absolute path, then '---', then listing */
     char *resolved_dir = NULL;
     char **lines = g_strsplit(output, "\n", -1);
     int listing_start = 0;
@@ -436,7 +451,6 @@ static void populate_file_tree_remote(EdApp *app, const char *dirpath,
             listing_start = i + 1;
             break;
         }
-        /* first line is the resolved pwd */
         if (i == 0 && lines[i][0])
             resolved_dir = g_strdup(lines[i]);
     }
@@ -460,147 +474,140 @@ static void populate_file_tree_remote(EdApp *app, const char *dirpath,
 
         char *fullpath = g_strdup_printf("%s/%s", resolved_dir, entry);
 
-        GtkTreeIter iter;
-        gtk_tree_store_append(app->file_store, &iter, parent);
-        gtk_tree_store_set(app->file_store, &iter,
-                           COL_ICON, is_dir ? "folder-symbolic" : NULL,
-                           COL_NAME, entry,
-                           COL_PATH, fullpath,
-                           COL_LOADED, FALSE,
-                           -1);
-
-        if (is_dir) {
-            GtkTreeIter dummy;
-            gtk_tree_store_append(app->file_store, &dummy, &iter);
-            gtk_tree_store_set(app->file_store, &dummy,
-                               COL_NAME, "...",
-                               COL_PATH, "",
-                               COL_LOADED, FALSE,
-                               -1);
-        }
+        EdFileItem *item = ed_file_item_new(
+            is_dir ? "folder-symbolic" : NULL,
+            entry, fullpath, is_dir);
+        g_list_store_append(store, item);
+        g_object_unref(item);
         g_free(fullpath);
     }
+
+    g_list_store_sort(store, cmp_file_items, NULL);
     g_free(resolved_dir);
     g_strfreev(lines);
     g_free(output);
 }
 
-static void on_tree_row_expanded(GtkTreeView *tree G_GNUC_UNUSED,
-                                 GtkTreeIter *iter,
-                                 GtkTreePath *path G_GNUC_UNUSED,
-                                 gpointer data)
+/* Create children model callback for GtkTreeListModel */
+static GListModel *create_children_model(gpointer item_ptr, gpointer data)
 {
+    EdFileItem *item = ED_FILE_ITEM(item_ptr);
     EdApp *app = data;
 
-    /* switch to open folder icon */
-    gtk_tree_store_set(app->file_store, iter,
-                       COL_ICON, "folder-open-symbolic", -1);
+    if (!item->is_dir)
+        return NULL;
 
-    gboolean loaded = FALSE;
-    char *dirpath = NULL;
-    gtk_tree_model_get(GTK_TREE_MODEL(app->file_store), iter,
-                       COL_PATH, &dirpath, COL_LOADED, &loaded, -1);
-    if (loaded || !dirpath) {
-        g_free(dirpath);
-        return;
-    }
+    if (!item->children)
+        item->children = g_list_store_new(ED_TYPE_FILE_ITEM);
 
-    GtkTreeIter child;
-    if (gtk_tree_model_iter_children(GTK_TREE_MODEL(app->file_store),
-                                     &child, iter)) {
-        gtk_tree_store_remove(app->file_store, &child);
-    }
-
-    if (app->ssh_connected)
-        populate_file_tree_remote(app, dirpath, iter);
-    else
-        populate_file_tree(app, dirpath, iter);
-
-    gtk_tree_store_set(app->file_store, iter, COL_LOADED, TRUE, -1);
-    g_free(dirpath);
-}
-
-static void on_tree_row_collapsed(GtkTreeView *tree G_GNUC_UNUSED,
-                                  GtkTreeIter *iter,
-                                  GtkTreePath *path G_GNUC_UNUSED,
-                                  gpointer data)
-{
-    EdApp *app = data;
-    /* switch back to closed folder icon */
-    gtk_tree_store_set(app->file_store, iter,
-                       COL_ICON, "folder-symbolic", -1);
-}
-
-static void activate_tree_row(EdApp *app, GtkTreePath *path)
-{
-    GtkTreeView *tree = GTK_TREE_VIEW(app->file_tree);
-    GtkTreeIter iter;
-    if (!gtk_tree_model_get_iter(GTK_TREE_MODEL(app->file_store), &iter, path))
-        return;
-
-    gboolean is_dir = FALSE;
-    char *filepath = NULL;
-    gtk_tree_model_get(GTK_TREE_MODEL(app->file_store), &iter,
-                       COL_LOADED, &is_dir, /* reuse — check below */
-                       COL_PATH, &filepath, -1);
-
-    /* check icon to determine dir vs file */
-    char *icon = NULL;
-    gtk_tree_model_get(GTK_TREE_MODEL(app->file_store), &iter,
-                       COL_ICON, &icon, -1);
-    is_dir = icon && strstr(icon, "folder") != NULL;
-    g_free(icon);
-
-    if (is_dir) {
-        if (gtk_tree_view_row_expanded(tree, path))
-            gtk_tree_view_collapse_row(tree, path);
-        else
-            gtk_tree_view_expand_row(tree, path, FALSE);
-    } else if (filepath && filepath[0]) {
+    if (!item->loaded) {
         if (app->ssh_connected)
-            open_remote_file_in_tab(app, filepath);
+            populate_file_store_remote(app, item->path, item->children);
         else
-            open_file_in_tab(app, filepath);
+            populate_file_store(app, item->path, item->children);
+        item->loaded = TRUE;
     }
-    g_free(filepath);
+
+    return G_LIST_MODEL(g_object_ref(item->children));
 }
 
-static void on_tree_click(GtkGestureClick *gesture G_GNUC_UNUSED,
-                          int n_press G_GNUC_UNUSED,
-                          double x, double y, gpointer data)
+static void on_file_tree_activate(GtkListView *list_view G_GNUC_UNUSED,
+                                  guint position, gpointer data)
 {
     EdApp *app = data;
-    GtkTreePath *path = NULL;
-    if (!gtk_tree_view_get_path_at_pos(GTK_TREE_VIEW(app->file_tree),
-                                       (int)x, (int)y,
-                                       &path, NULL, NULL, NULL))
+    GtkTreeListRow *row = g_list_model_get_item(
+        G_LIST_MODEL(gtk_list_view_get_model(GTK_LIST_VIEW(app->file_tree))),
+        position);
+    if (!row) return;
+
+    EdFileItem *item = gtk_tree_list_row_get_item(row);
+    if (!item) {
+        g_object_unref(row);
         return;
-    activate_tree_row(app, path);
-    gtk_tree_path_free(path);
+    }
+
+    if (item->is_dir) {
+        gtk_tree_list_row_set_expanded(row,
+            !gtk_tree_list_row_get_expanded(row));
+    } else if (item->path && item->path[0]) {
+        if (app->ssh_connected)
+            open_remote_file_in_tab(app, item->path);
+        else
+            open_file_in_tab(app, item->path);
+    }
+
+    g_object_unref(item);
+    g_object_unref(row);
 }
 
-static void on_tree_row_activated(GtkTreeView *tree G_GNUC_UNUSED,
-                                  GtkTreePath *path,
-                                  GtkTreeViewColumn *col G_GNUC_UNUSED,
-                                  gpointer data)
+static void on_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
+                             GtkListItem *list_item,
+                             gpointer data G_GNUC_UNUSED)
 {
-    activate_tree_row((EdApp *)data, path);
+    GtkWidget *expander = gtk_tree_expander_new();
+    gtk_tree_expander_set_indent_for_icon(GTK_TREE_EXPANDER(expander), TRUE);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *icon = gtk_image_new();
+    GtkWidget *label = gtk_label_new(NULL);
+    gtk_widget_set_halign(label, GTK_ALIGN_START);
+
+    gtk_box_append(GTK_BOX(box), icon);
+    gtk_box_append(GTK_BOX(box), label);
+    gtk_tree_expander_set_child(GTK_TREE_EXPANDER(expander), box);
+    gtk_list_item_set_child(list_item, expander);
+}
+
+static void on_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
+                            GtkListItem *list_item,
+                            gpointer data G_GNUC_UNUSED)
+{
+    GtkTreeListRow *row = gtk_list_item_get_item(list_item);
+    EdFileItem *item = gtk_tree_list_row_get_item(row);
+
+    GtkWidget *expander = gtk_list_item_get_child(list_item);
+    gtk_tree_expander_set_list_row(GTK_TREE_EXPANDER(expander), row);
+
+    /* Hide expander arrow for non-directory items */
+    gtk_tree_expander_set_hide_expander(GTK_TREE_EXPANDER(expander),
+                                        !item->is_dir);
+
+    GtkWidget *box = gtk_tree_expander_get_child(GTK_TREE_EXPANDER(expander));
+    GtkWidget *icon = gtk_widget_get_first_child(box);
+    GtkWidget *label = gtk_widget_get_next_sibling(icon);
+
+    if (item->icon)
+        gtk_image_set_from_icon_name(GTK_IMAGE(icon), item->icon);
+    else
+        gtk_image_clear(GTK_IMAGE(icon));
+
+    gtk_label_set_text(GTK_LABEL(label), item->name);
+
+    g_object_unref(item);
+}
+
+static void on_factory_unbind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
+                              GtkListItem *list_item,
+                              gpointer data G_GNUC_UNUSED)
+{
+    GtkWidget *expander = gtk_list_item_get_child(list_item);
+    gtk_tree_expander_set_list_row(GTK_TREE_EXPANDER(expander), NULL);
 }
 
 static void refresh_file_browser(EdApp *app)
 {
-    gtk_tree_store_clear(app->file_store);
+    g_list_store_remove_all(app->file_store);
 
     if (app->ssh_connected) {
         char *title = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
         gtk_label_set_text(GTK_LABEL(app->file_header_label), title);
         g_free(title);
-        populate_file_tree_remote(app, "~", NULL);
+        populate_file_store_remote(app, "~", app->file_store);
     } else {
         char *cwd = g_get_current_dir();
         const char *basename = g_path_get_basename(cwd);
         gtk_label_set_text(GTK_LABEL(app->file_header_label), basename);
-        populate_file_tree(app, cwd, NULL);
+        populate_file_store(app, cwd, app->file_store);
         g_free(cwd);
     }
 }
@@ -645,12 +652,6 @@ static void spawn_ssh_session(EdApp *app)
     char *userhost = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
     char *ctl_path_opt = g_strdup_printf("ControlPath=%s", app->ssh_ctl_path);
 
-    /*
-     * -M  = this session becomes the ControlMaster
-     * -o ControlPath=... = socket for multiplexing
-     * User authenticates here (password prompt shows in VTE).
-     * Subsequent ssh_run() calls reuse this connection.
-     */
     const char *argv[] = {
         "ssh", "-M",
         "-o", ctl_path_opt,
@@ -671,70 +672,65 @@ static void spawn_ssh_session(EdApp *app)
     g_free(ctl_path_opt);
 }
 
-/* ── SSH Dialog ────────────────────────────────────────────────────── */
+/* ── SSH Dialog (plain GtkWindow) ──────────────────────────────────── */
 
 typedef struct {
+    GtkWidget *dialog;
     GtkWidget *entry_host;
     GtkWidget *entry_port;
     GtkWidget *entry_user;
     EdApp *app;
 } SshDialog;
 
-static void on_ssh_dialog_response(GtkDialog *dialog, int response,
-                                   gpointer data)
+static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
 {
     SshDialog *sd = data;
-    if (response == GTK_RESPONSE_OK) {
-        const char *host = gtk_editable_get_text(GTK_EDITABLE(sd->entry_host));
-        const char *port = gtk_editable_get_text(GTK_EDITABLE(sd->entry_port));
-        const char *user = gtk_editable_get_text(GTK_EDITABLE(sd->entry_user));
+    const char *host = gtk_editable_get_text(GTK_EDITABLE(sd->entry_host));
+    const char *port = gtk_editable_get_text(GTK_EDITABLE(sd->entry_port));
+    const char *user = gtk_editable_get_text(GTK_EDITABLE(sd->entry_user));
 
-        if (host[0] && user[0]) {
-            g_free(sd->app->ssh_host);
-            g_free(sd->app->ssh_user);
-            g_free(sd->app->ssh_ctl_path);
-            sd->app->ssh_host = g_strdup(host);
-            sd->app->ssh_user = g_strdup(user);
-            sd->app->ssh_port = atoi(port);
-            if (sd->app->ssh_port <= 0) sd->app->ssh_port = 22;
-            sd->app->ssh_ctl_path = g_strdup_printf(
-                "/tmp/ed-ssh-%d", getpid());
-            sd->app->ssh_connected = TRUE;
+    if (host[0] && user[0]) {
+        g_free(sd->app->ssh_host);
+        g_free(sd->app->ssh_user);
+        g_free(sd->app->ssh_ctl_path);
+        sd->app->ssh_host = g_strdup(host);
+        sd->app->ssh_user = g_strdup(user);
+        sd->app->ssh_port = atoi(port);
+        if (sd->app->ssh_port <= 0) sd->app->ssh_port = 22;
+        sd->app->ssh_ctl_path = g_strdup_printf(
+            "/tmp/ed-ssh-%d", getpid());
+        sd->app->ssh_connected = TRUE;
 
-            /*
-             * Spawn SSH with -M in VTE terminal.
-             * User authenticates interactively (password/key).
-             * Once connected, the control socket appears and
-             * poll_ssh_master_ready() refreshes the file browser.
-             */
-            vte_terminal_reset(sd->app->terminal, TRUE, TRUE);
-            spawn_ssh_session(sd->app);
+        vte_terminal_reset(sd->app->terminal, TRUE, TRUE);
+        spawn_ssh_session(sd->app);
 
-            /* poll every 500ms for the socket to appear */
-            g_timeout_add(500, poll_ssh_master_ready, sd->app);
-        }
+        g_timeout_add(500, poll_ssh_master_ready, sd->app);
     }
-    gtk_window_destroy(GTK_WINDOW(dialog));
+    gtk_window_destroy(GTK_WINDOW(sd->dialog));
+    g_free(sd);
+}
+
+static void on_ssh_cancel_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    SshDialog *sd = data;
+    gtk_window_destroy(GTK_WINDOW(sd->dialog));
     g_free(sd);
 }
 
 static void show_ssh_dialog(EdApp *app)
 {
-    GtkWidget *dialog = gtk_dialog_new_with_buttons(
-        "SSH Connect",
-        GTK_WINDOW(app->window),
-        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-        "_Cancel", GTK_RESPONSE_CANCEL,
-        "_Connect", GTK_RESPONSE_OK,
-        NULL);
-
+    GtkWidget *dialog = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dialog), "SSH Connect");
+    gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
     gtk_window_set_default_size(GTK_WINDOW(dialog), 360, -1);
+    gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
 
-    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-    gtk_widget_set_margin_start(content, 16);
-    gtk_widget_set_margin_end(content, 16);
-    gtk_widget_set_margin_top(content, 16);
-    gtk_widget_set_margin_bottom(content, 8);
+    GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_start(vbox, 16);
+    gtk_widget_set_margin_end(vbox, 16);
+    gtk_widget_set_margin_top(vbox, 16);
+    gtk_widget_set_margin_bottom(vbox, 16);
 
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
@@ -769,16 +765,34 @@ static void show_ssh_dialog(EdApp *app)
     gtk_grid_attach(GTK_GRID(grid), lbl_user,   0, 2, 1, 1);
     gtk_grid_attach(GTK_GRID(grid), entry_user,  1, 2, 1, 1);
 
-    gtk_box_append(GTK_BOX(content), grid);
+    gtk_box_append(GTK_BOX(vbox), grid);
+
+    /* buttons */
+    GtkWidget *btn_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(btn_box, GTK_ALIGN_END);
+
+    GtkWidget *btn_cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget *btn_connect = gtk_button_new_with_label("Connect");
+    gtk_widget_add_css_class(btn_connect, "suggested-action");
+
+    gtk_box_append(GTK_BOX(btn_box), btn_cancel);
+    gtk_box_append(GTK_BOX(btn_box), btn_connect);
+    gtk_box_append(GTK_BOX(vbox), btn_box);
+
+    gtk_window_set_child(GTK_WINDOW(dialog), vbox);
 
     SshDialog *sd = g_new0(SshDialog, 1);
+    sd->dialog = dialog;
     sd->entry_host = entry_host;
     sd->entry_port = entry_port;
     sd->entry_user = entry_user;
     sd->app = app;
 
-    g_signal_connect(dialog, "response",
-                     G_CALLBACK(on_ssh_dialog_response), sd);
+    g_signal_connect(btn_connect, "clicked",
+                     G_CALLBACK(on_ssh_connect_clicked), sd);
+    g_signal_connect(btn_cancel, "clicked",
+                     G_CALLBACK(on_ssh_cancel_clicked), sd);
+
     gtk_window_present(GTK_WINDOW(dialog));
 }
 
@@ -798,7 +812,7 @@ static void on_toggle_terminal(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     gtk_widget_set_visible(app->term_box, !visible);
 }
 
-static void on_ssh_connect(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+static void on_ssh_connect_btn(GtkButton *btn G_GNUC_UNUSED, gpointer data)
 {
     show_ssh_dialog((EdApp *)data);
 }
@@ -818,34 +832,31 @@ static void on_disconnect_ssh(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     refresh_file_browser(app);
 }
 
-/* ── Open file dialog (GTK 4.8 compat) ────────────────────────────── */
+/* ── Open file dialog (GtkFileDialog) ──────────────────────────────── */
 
-static void on_open_file_response(GtkNativeDialog *native, int response,
-                                  gpointer data)
+static void on_file_dialog_open_finish(GObject *source, GAsyncResult *result,
+                                       gpointer data)
 {
     EdApp *app = data;
-    if (response == GTK_RESPONSE_ACCEPT) {
-        GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(native));
-        if (file) {
-            char *path = g_file_get_path(file);
-            if (path) {
-                open_file_in_tab(app, path);
-                g_free(path);
-            }
-            g_object_unref(file);
+    GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
+    GFile *file = gtk_file_dialog_open_finish(dialog, result, NULL);
+    if (file) {
+        char *path = g_file_get_path(file);
+        if (path) {
+            open_file_in_tab(app, path);
+            g_free(path);
         }
+        g_object_unref(file);
     }
-    g_object_unref(native);
 }
 
 static void open_file_dialog(EdApp *app)
 {
-    GtkFileChooserNative *native = gtk_file_chooser_native_new(
-        "Open File", GTK_WINDOW(app->window),
-        GTK_FILE_CHOOSER_ACTION_OPEN, "_Open", "_Cancel");
-    g_signal_connect(native, "response",
-                     G_CALLBACK(on_open_file_response), app);
-    gtk_native_dialog_show(GTK_NATIVE_DIALOG(native));
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Open File");
+    gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL,
+                         on_file_dialog_open_finish, app);
+    g_object_unref(dialog);
 }
 
 /* ── Font zoom ─────────────────────────────────────────────────────── */
@@ -863,7 +874,7 @@ static void apply_editor_font_size(EdApp *app)
     char css_buf[128];
     snprintf(css_buf, sizeof(css_buf),
              "textview { font-size: %dpt; }", app->font_size);
-    gtk_css_provider_load_from_data(font_css, css_buf, -1);
+    gtk_css_provider_load_from_string(font_css, css_buf);
 }
 
 /* ── Key bindings ──────────────────────────────────────────────────── */
@@ -956,7 +967,7 @@ static void build_toolbar(EdApp *app, GtkWidget *box)
 
     g_signal_connect(btn_files, "clicked", G_CALLBACK(on_toggle_files), app);
     g_signal_connect(btn_term,  "clicked", G_CALLBACK(on_toggle_terminal), app);
-    g_signal_connect(btn_ssh,   "clicked", G_CALLBACK(on_ssh_connect), app);
+    g_signal_connect(btn_ssh,   "clicked", G_CALLBACK(on_ssh_connect_btn), app);
     g_signal_connect(btn_disc,  "clicked", G_CALLBACK(on_disconnect_ssh), app);
 
     /* spacer pushes ssh buttons to the right */
@@ -982,52 +993,33 @@ static void build_file_browser(EdApp *app)
     GtkWidget *header = make_panel_header("Explorer", &app->file_header_label);
     gtk_box_append(GTK_BOX(app->file_panel), header);
 
-    /* tree store */
-    app->file_store = gtk_tree_store_new(NUM_COLS,
-                                          G_TYPE_STRING,
-                                          G_TYPE_STRING,
-                                          G_TYPE_STRING,
-                                          G_TYPE_BOOLEAN);
+    /* list store of EdFileItem */
+    app->file_store = g_list_store_new(ED_TYPE_FILE_ITEM);
 
-    GtkTreeSortable *sortable = GTK_TREE_SORTABLE(app->file_store);
-    gtk_tree_sortable_set_sort_func(sortable, COL_NAME, cmp_tree_rows,
-                                    NULL, NULL);
-    gtk_tree_sortable_set_sort_column_id(sortable, COL_NAME,
-                                         GTK_SORT_ASCENDING);
+    /* tree list model wraps the root store */
+    app->tree_model = gtk_tree_list_model_new(
+        G_LIST_MODEL(g_object_ref(app->file_store)),
+        FALSE,  /* passthrough = FALSE */
+        FALSE,  /* autoexpand = FALSE */
+        create_children_model, app, NULL);
 
-    app->file_tree = gtk_tree_view_new_with_model(
-        GTK_TREE_MODEL(app->file_store));
-    gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(app->file_tree), FALSE);
-    gtk_tree_view_set_show_expanders(GTK_TREE_VIEW(app->file_tree), FALSE);
-    gtk_tree_view_set_level_indentation(GTK_TREE_VIEW(app->file_tree), 16);
+    /* selection model */
+    GtkSingleSelection *selection = gtk_single_selection_new(
+        G_LIST_MODEL(g_object_ref(app->tree_model)));
+    gtk_single_selection_set_autoselect(selection, FALSE);
+
+    /* factory */
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "setup", G_CALLBACK(on_factory_setup), NULL);
+    g_signal_connect(factory, "bind", G_CALLBACK(on_factory_bind), NULL);
+    g_signal_connect(factory, "unbind", G_CALLBACK(on_factory_unbind), NULL);
+
+    /* list view */
+    app->file_tree = gtk_list_view_new(GTK_SELECTION_MODEL(selection), factory);
     gtk_widget_add_css_class(app->file_tree, "file-tree");
 
-    /* icon + name column */
-    GtkCellRenderer *icon_r = gtk_cell_renderer_pixbuf_new();
-    GtkCellRenderer *text_r = gtk_cell_renderer_text_new();
-    g_object_set(text_r, "ypad", 2, NULL);
-
-    GtkTreeViewColumn *col = gtk_tree_view_column_new();
-    gtk_tree_view_column_pack_start(col, icon_r, FALSE);
-    gtk_tree_view_column_pack_start(col, text_r, TRUE);
-    gtk_tree_view_column_add_attribute(col, icon_r, "icon-name", COL_ICON);
-    gtk_tree_view_column_add_attribute(col, text_r, "text", COL_NAME);
-    gtk_tree_view_append_column(GTK_TREE_VIEW(app->file_tree), col);
-
-    /* single-click to open/toggle */
-    GtkGesture *click = gtk_gesture_click_new();
-    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), 1);
-    g_signal_connect(click, "pressed", G_CALLBACK(on_tree_click), app);
-    gtk_widget_add_controller(app->file_tree, GTK_EVENT_CONTROLLER(click));
-
-    /* Enter key to open/toggle */
-    g_signal_connect(app->file_tree, "row-activated",
-                     G_CALLBACK(on_tree_row_activated), app);
-
-    g_signal_connect(app->file_tree, "row-expanded",
-                     G_CALLBACK(on_tree_row_expanded), app);
-    g_signal_connect(app->file_tree, "row-collapsed",
-                     G_CALLBACK(on_tree_row_collapsed), app);
+    g_signal_connect(app->file_tree, "activate",
+                     G_CALLBACK(on_file_tree_activate), app);
 
     app->file_scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->file_scrolled),
@@ -1041,7 +1033,7 @@ static void build_file_browser(EdApp *app)
     char *cwd = g_get_current_dir();
     gtk_label_set_text(GTK_LABEL(app->file_header_label),
                        g_path_get_basename(cwd));
-    populate_file_tree(app, cwd, NULL);
+    populate_file_store(app, cwd, app->file_store);
     g_free(cwd);
 }
 
@@ -1158,17 +1150,17 @@ static void load_css(void)
         "  border-right: 1px solid #464b57;"
         "}"
 
-        /* -- file tree -- */
+        /* -- file tree (GtkListView) -- */
         ".file-tree {"
         "  background-color: #282c33;"
         "  color: #a9afbc;"
         "  font-size: 13px;"
         "}"
-        "treeview.file-tree:selected {"
+        "listview.file-tree > row:selected {"
         "  background-color: #3b414d;"
         "  color: #dce0e5;"
         "}"
-        "treeview.file-tree:hover {"
+        "listview.file-tree > row:hover {"
         "  background-color: #2f343e;"
         "}"
 
@@ -1241,8 +1233,8 @@ static void load_css(void)
         "  min-height: 1px;"
         "}"
 
-        /* -- dialog -- */
-        "dialog {"
+        /* -- dialog window -- */
+        "window {"
         "  background-color: #2f343e;"
         "  color: #dce0e5;"
         "}"
@@ -1259,7 +1251,7 @@ static void load_css(void)
         "}"
         ;
 
-    gtk_css_provider_load_from_data(css, css_data, -1);
+    gtk_css_provider_load_from_string(css, css_data);
     gtk_style_context_add_provider_for_display(
         gdk_display_get_default(),
         GTK_STYLE_PROVIDER(css),

@@ -1,0 +1,295 @@
+#include "ed.h"
+#include <sys/stat.h>
+#include <stdio.h>
+
+/* ── SSH helpers ───────────────────────────────────────────────────── */
+
+char *ssh_build_cmd(EdApp *app, const char *remote_cmd)
+{
+    return g_strdup_printf(
+        "ssh -o ControlPath=%s -p %d %s@%s -- %s",
+        app->ssh_ctl_path, app->ssh_port, app->ssh_user, app->ssh_host,
+        remote_cmd);
+}
+
+char *ssh_run(EdApp *app, const char *remote_cmd)
+{
+    char *cmd = ssh_build_cmd(app, remote_cmd);
+    char *out = NULL;
+    GError *err = NULL;
+    int status = 0;
+
+    if (!g_spawn_command_line_sync(cmd, &out, NULL, &status, &err)) {
+        g_warning("ssh_run failed: %s", err->message);
+        g_error_free(err);
+        g_free(cmd);
+        return NULL;
+    }
+    g_free(cmd);
+
+    if (status != 0) {
+        g_free(out);
+        return NULL;
+    }
+    return out;
+}
+
+void ssh_stop_master(EdApp *app)
+{
+    if (!app->ssh_ctl_path) return;
+
+    char *cmd = g_strdup_printf(
+        "ssh -o ControlPath=%s -O exit %s@%s 2>/dev/null",
+        app->ssh_ctl_path, app->ssh_user, app->ssh_host);
+    (void)system(cmd);
+    g_free(cmd);
+
+    g_free(app->ssh_ctl_path);
+    app->ssh_ctl_path = NULL;
+
+    /* clean up askpass script */
+    if (app->ssh_askpass_path) {
+        unlink(app->ssh_askpass_path);
+        g_free(app->ssh_askpass_path);
+        app->ssh_askpass_path = NULL;
+    }
+}
+
+/* ── SSH askpass helper ─────────────────────────────────────────────── */
+
+/* Create a temporary script that echoes the password (for SSH_ASKPASS) */
+static char *create_askpass_script(const char *password)
+{
+    char *path = g_strdup_printf("/tmp/ed-askpass-%d", getpid());
+    FILE *f = fopen(path, "w");
+    if (!f) { g_free(path); return NULL; }
+
+    /* Single-quote escape: replace ' with '\'' */
+    fprintf(f, "#!/bin/sh\necho '");
+    for (const char *p = password; *p; p++) {
+        if (*p == '\'')
+            fprintf(f, "'\\''");
+        else
+            fputc(*p, f);
+    }
+    fprintf(f, "'\n");
+    fclose(f);
+    chmod(path, 0700);
+    return path;
+}
+
+static void cleanup_askpass(EdApp *app)
+{
+    if (app->ssh_askpass_path) {
+        unlink(app->ssh_askpass_path);
+        g_free(app->ssh_askpass_path);
+        app->ssh_askpass_path = NULL;
+    }
+}
+
+/* ── Establish ControlMaster in background ─────────────────────────── */
+
+static void ssh_establish_master(EdApp *app, const char *password)
+{
+    cleanup_askpass(app);
+    app->ssh_askpass_path = create_askpass_script(password);
+    if (!app->ssh_askpass_path) return;
+
+    /* SSH_ASKPASS_REQUIRE=force makes ssh use SSH_ASKPASS even without
+       a terminal. setsid detaches from the controlling terminal. */
+    char *cmd = g_strdup_printf(
+        "SSH_ASKPASS='%s' SSH_ASKPASS_REQUIRE=force "
+        "setsid ssh -M -N -o StrictHostKeyChecking=accept-new "
+        "-o ControlPath='%s' -o ServerAliveInterval=30 "
+        "-p %d %s@%s &",
+        app->ssh_askpass_path, app->ssh_ctl_path,
+        app->ssh_port, app->ssh_user, app->ssh_host);
+    (void)system(cmd);
+    g_free(cmd);
+}
+
+/* Once master is ready, connect terminal and clean up */
+static gboolean poll_ssh_master_then_connect(gpointer data)
+{
+    EdApp *app = data;
+    if (!app->ssh_ctl_path || !app->ssh_connected)
+        return G_SOURCE_REMOVE;
+
+    if (g_file_test(app->ssh_ctl_path, G_FILE_TEST_EXISTS)) {
+        cleanup_askpass(app);
+        refresh_file_browser(app);
+        spawn_ssh_session(app);
+        return G_SOURCE_REMOVE;
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+/* ── SSH Dialog (plain GtkWindow) ──────────────────────────────────── */
+
+typedef struct {
+    GtkWidget *dialog;
+    GtkWidget *entry_host;
+    GtkWidget *entry_port;
+    GtkWidget *entry_user;
+    GtkWidget *entry_password;
+    EdApp *app;
+} SshDialog;
+
+static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    SshDialog *sd = data;
+    const char *host = gtk_editable_get_text(GTK_EDITABLE(sd->entry_host));
+    const char *port = gtk_editable_get_text(GTK_EDITABLE(sd->entry_port));
+    const char *user = gtk_editable_get_text(GTK_EDITABLE(sd->entry_user));
+    const char *pass = gtk_editable_get_text(GTK_EDITABLE(sd->entry_password));
+
+    if (host[0] && user[0]) {
+        g_free(sd->app->ssh_host);
+        g_free(sd->app->ssh_user);
+        g_free(sd->app->ssh_ctl_path);
+        sd->app->ssh_host = g_strdup(host);
+        sd->app->ssh_user = g_strdup(user);
+        sd->app->ssh_port = atoi(port);
+        if (sd->app->ssh_port <= 0) sd->app->ssh_port = 22;
+        sd->app->ssh_ctl_path = g_strdup_printf(
+            "/tmp/ed-ssh-%d", getpid());
+        sd->app->ssh_connected = TRUE;
+
+        /* establish ControlMaster in background with password */
+        ssh_establish_master(sd->app, pass);
+
+        /* poll for socket, then connect terminal + file browser */
+        g_timeout_add(300, poll_ssh_master_then_connect, sd->app);
+    }
+    gtk_window_destroy(GTK_WINDOW(sd->dialog));
+    g_free(sd);
+}
+
+static void on_ssh_cancel_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    SshDialog *sd = data;
+    gtk_window_destroy(GTK_WINDOW(sd->dialog));
+    g_free(sd);
+}
+
+void show_ssh_dialog(EdApp *app)
+{
+    GtkWidget *dialog = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(dialog), "SSH Connect");
+    gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 360, -1);
+    gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
+
+    GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_start(vbox, 16);
+    gtk_widget_set_margin_end(vbox, 16);
+    gtk_widget_set_margin_top(vbox, 16);
+    gtk_widget_set_margin_bottom(vbox, 16);
+
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+
+    GtkWidget *lbl_host = gtk_label_new("Host");
+    GtkWidget *lbl_port = gtk_label_new("Port");
+    GtkWidget *lbl_user = gtk_label_new("User");
+    GtkWidget *lbl_pass = gtk_label_new("Password");
+    gtk_widget_set_halign(lbl_host, GTK_ALIGN_END);
+    gtk_widget_set_halign(lbl_port, GTK_ALIGN_END);
+    gtk_widget_set_halign(lbl_user, GTK_ALIGN_END);
+    gtk_widget_set_halign(lbl_pass, GTK_ALIGN_END);
+    gtk_widget_add_css_class(lbl_host, "dim-label");
+    gtk_widget_add_css_class(lbl_port, "dim-label");
+    gtk_widget_add_css_class(lbl_user, "dim-label");
+    gtk_widget_add_css_class(lbl_pass, "dim-label");
+
+    GtkWidget *entry_host = gtk_entry_new();
+    GtkWidget *entry_port = gtk_entry_new();
+    GtkWidget *entry_user = gtk_entry_new();
+    GtkWidget *entry_password = gtk_password_entry_new();
+    gtk_password_entry_set_show_peek_icon(
+        GTK_PASSWORD_ENTRY(entry_password), TRUE);
+
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry_host), "hostname or IP");
+    gtk_editable_set_text(GTK_EDITABLE(entry_port), "22");
+    const char *user = g_get_user_name();
+    if (user) gtk_editable_set_text(GTK_EDITABLE(entry_user), user);
+
+    gtk_widget_set_hexpand(entry_host, TRUE);
+    gtk_widget_set_hexpand(entry_user, TRUE);
+    gtk_widget_set_hexpand(entry_password, TRUE);
+
+    gtk_grid_attach(GTK_GRID(grid), lbl_host,       0, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), entry_host,      1, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), lbl_port,       0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), entry_port,      1, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), lbl_user,       0, 2, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), entry_user,      1, 2, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), lbl_pass,       0, 3, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), entry_password,  1, 3, 1, 1);
+
+    gtk_box_append(GTK_BOX(vbox), grid);
+
+    /* buttons */
+    GtkWidget *btn_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(btn_box, GTK_ALIGN_END);
+
+    GtkWidget *btn_cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget *btn_connect = gtk_button_new_with_label("Connect");
+    gtk_widget_add_css_class(btn_connect, "suggested-action");
+
+    gtk_box_append(GTK_BOX(btn_box), btn_cancel);
+    gtk_box_append(GTK_BOX(btn_box), btn_connect);
+    gtk_box_append(GTK_BOX(vbox), btn_box);
+
+    gtk_window_set_child(GTK_WINDOW(dialog), vbox);
+
+    SshDialog *sd = g_new0(SshDialog, 1);
+    sd->dialog = dialog;
+    sd->entry_host = entry_host;
+    sd->entry_port = entry_port;
+    sd->entry_user = entry_user;
+    sd->entry_password = entry_password;
+    sd->app = app;
+
+    g_signal_connect(btn_connect, "clicked",
+                     G_CALLBACK(on_ssh_connect_clicked), sd);
+    g_signal_connect(btn_cancel, "clicked",
+                     G_CALLBACK(on_ssh_cancel_clicked), sd);
+
+    gtk_window_present(GTK_WINDOW(dialog));
+}
+
+/* Spawn a terminal session reusing the ControlMaster socket (no password needed) */
+void spawn_ssh_session(EdApp *app)
+{
+    VteTerminal *term = get_current_terminal(app);
+    if (!term) return;
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", app->ssh_port);
+
+    char *userhost = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
+    char *ctl_path_opt = g_strdup_printf("ControlPath=%s", app->ssh_ctl_path);
+
+    const char *argv[] = {
+        "ssh",
+        "-o", ctl_path_opt,
+        "-o", "ServerAliveInterval=30",
+        "-p", port_str,
+        userhost, NULL
+    };
+
+    vte_terminal_reset(term, TRUE, TRUE);
+    vte_terminal_spawn_async(
+        term, VTE_PTY_DEFAULT, NULL,
+        (char **)argv, NULL, G_SPAWN_SEARCH_PATH,
+        NULL, NULL, NULL, -1, NULL, NULL, NULL);
+
+    char *title = g_strdup_printf("Terminal — %s", userhost);
+    gtk_label_set_text(GTK_LABEL(app->term_header_label), title);
+    g_free(title);
+    g_free(userhost);
+    g_free(ctl_path_opt);
+}

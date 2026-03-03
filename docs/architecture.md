@@ -2,72 +2,79 @@
 
 ## Overview
 
-ed is a single-file GTK4 IDE (~1350 lines of C) with three panels: file browser, tabbed text editor, and VTE terminal. It supports SSH remote editing.
+ed is a modular GTK4 IDE written in C, split across 6 source files with a shared header. It features three panels: file browser, tabbed text editor (GtkSourceView), and tabbed VTE terminal. It supports SSH remote editing with password-based authentication.
 
 ## Layout
 
 ```
-┌─────────────────────────────────────────────┐
-│ Toolbar: [Files] [Terminal]    [SSH] [Disc.] │
-├──────────┬──────────────────────────────────┤
-│ File     │  GtkNotebook (tabbed editor)     │
-│ Browser  │    GtkTextView per tab           │
-│          │                                  │
-│ GtkTree  ├──────────────────────────────────┤
-│ View     │  VteTerminal                     │
-└──────────┴──────────────────────────────────┘
+┌─────────────────────────────────────────────────┐
+│ Menu: [File] [Edit] [View] [SSH]                │
+├──────────┬──────────────────────────────────────┤
+│ File     │  GtkNotebook (tabbed editor)         │
+│ Browser  │    GtkSourceView per tab             │
+│          │    (line numbers, syntax-ready)       │
+│ GtkList  ├──────────────────────────────────────┤
+│ View     │  GtkNotebook (tabbed terminals)      │
+│          │    VteTerminal per tab               │
+└──────────┴──────────────────────────────────────┘
 ```
 
 - **Outer GtkPaned** (horizontal) — file browser | right panel
-- **Inner GtkPaned** (vertical) — editor notebook | terminal
+- **Inner GtkPaned** (vertical) — editor notebook | terminal notebook
 
 ## Source Structure
 
 ```
-ed.c
-├── Types           EdApp, TabInfo structs
-├── SSH helpers      ssh_build_cmd, ssh_run, ssh_stop_master, poll_ssh_master_ready
-├── Helpers          get_tab, get_current_tab, update_tab_label
-├── Tab management   add_new_tab, close_current_tab
-├── File I/O         open_file_in_tab, open_remote_file_in_tab, save_current_tab
-├── File Browser     populate_file_tree, populate_file_tree_remote, tree signals
-├── Terminal         spawn_local_shell, spawn_ssh_session, child_exited handler
-├── SSH Dialog       show_ssh_dialog, on_ssh_dialog_response
-├── Toolbar          toggle callbacks, disconnect
-├── Font zoom        apply_editor_font_size
-├── Key bindings     Ctrl+S/O/W/T/1/2/+/-
-├── Build UI         build_toolbar, build_file_browser, build_editor, build_terminal
-├── CSS              Zed One Dark theme
-├── Activate         main window assembly
-└── Main             entry point, cleanup
+src/
+├── ed.h             Shared header (EdApp, TabInfo, EdFileItem, forward declarations)
+├── ui.c             CSS (light theme), menubar, key bindings, settings dialog, activate, main
+├── editor.c         Tab management, file I/O, GtkSourceView, font/line-number settings
+├── file_browser.c   EdFileItem GObject, GtkTreeListModel, populate local/remote, apply_browser_font
+├── terminal.c       Tabbed VTE terminals, spawn shell, child-exited handler, apply_terminal_font
+└── ssh.c            SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session
 ```
+
+## Menu Structure
+
+- **File** — New File, Open File, Open Directory, Save, Close Tab
+- **Edit** — Settings
+- **View** — File Browser (toggle), Terminal (toggle)
+- **SSH** — Connect, Disconnect
 
 ## SSH Architecture
 
 ```
-User clicks SSH → Dialog (host/port/user) → Connect
+User: Menu → SSH → Connect → Dialog (host/port/user/password) → Connect
     │
-    ├─ VTE spawns: ssh -M -o ControlPath=/tmp/ed-ssh-PID user@host
-    │  (user authenticates here — password prompt in terminal)
+    ├─ create_askpass_script() writes temp /tmp/ed-askpass-PID
+    │  (echoes the password from dialog)
     │
-    ├─ poll_ssh_master_ready() checks for socket every 500ms
-    │  └─ once socket exists → refresh_file_browser()
+    ├─ ssh_establish_master(): setsid ssh -M -N with SSH_ASKPASS
+    │  (background, no terminal needed — password via askpass script)
+    │
+    ├─ poll_ssh_master_then_connect() checks for socket every 300ms
+    │  └─ once socket exists → cleanup askpass, refresh_file_browser, spawn_ssh_session
     │
     ├─ File browser: ssh_run("cd DIR && pwd && ls -1pA")
     │  (reuses ControlMaster — no re-auth)
     │
     ├─ Open file: ssh_run("cat '/path/to/file'")
     │
-    └─ Save file: popen("ssh -o ControlPath=... cat > '/path'", "w")
+    ├─ Save file: popen("ssh -o ControlPath=... cat > '/path'", "w")
+    │
+    └─ Terminal: ssh via ControlPath (no password needed)
 ```
 
 All SSH commands multiplex over the single authenticated ControlMaster connection.
 
 ## Key Design Decisions
 
-- **Single C file** — no splitting until complexity demands it
-- **GtkTreeView** (not GtkListView) — simpler for hierarchical file trees
-- **SSH via ControlMaster** — one auth, many channels; user sees password prompt in VTE
-- **Lazy directory loading** — dummy child nodes expanded on demand
-- **CSS theming** — all colors in one CSS provider, Zed One Dark palette
+- **Multi-file layout** — split by concern (ui, editor, file_browser, terminal, ssh)
+- **GtkListView + GtkTreeListModel** — scalable tree for file browser with EdFileItem GObject
+- **GtkSourceView** — line numbers, syntax highlighting ready
+- **SSH via ControlMaster + SSH_ASKPASS** — password entered in dialog, no terminal interaction needed
+- **Lazy directory loading** — children populated on first expand
+- **CSS theming** — light theme, all colors in CSS providers
 - **Font zoom via CSS** — dynamic GtkCssProvider swap on Ctrl+/-
+- **Tabbed terminals** — multiple VTE terminals in a GtkNotebook
+- **Settings dialog** — configurable fonts for editor, file browser, terminal, and line numbers

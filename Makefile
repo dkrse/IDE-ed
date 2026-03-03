@@ -1,19 +1,27 @@
 CC      = gcc
-CFLAGS  = -std=gnu11 -Wall -Wextra -O2 $(shell pkg-config --cflags gtk4 vte-2.91-gtk4)
-LDFLAGS = $(shell pkg-config --libs gtk4 vte-2.91-gtk4)
+CFLAGS  = -std=gnu11 -Wall -Wextra -O2 $(shell pkg-config --cflags gtk4 vte-2.91-gtk4 gtksourceview-5)
+LDFLAGS = $(shell pkg-config --libs gtk4 vte-2.91-gtk4 gtksourceview-5)
 
-SRC = src/ed.c
-BIN = ed
+BUILDDIR = build
+SRC = src/ui.c src/ssh.c src/editor.c src/file_browser.c src/terminal.c
+OBJ = $(SRC:src/%.c=$(BUILDDIR)/%.o)
+BIN = $(BUILDDIR)/ed
 
 all: $(BIN)
 
-$(BIN): $(SRC)
-	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
+$(BIN): $(OBJ)
+	$(CC) -o $@ $(OBJ) $(LDFLAGS)
 
-debug: CFLAGS = -std=gnu11 -Wall -Wextra -O0 -g $(shell pkg-config --cflags gtk4 vte-2.91-gtk4)
+$(BUILDDIR)/%.o: src/%.c src/ed.h | $(BUILDDIR)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILDDIR):
+	mkdir -p $(BUILDDIR)
+
+debug: CFLAGS = -std=gnu11 -Wall -Wextra -O0 -g $(shell pkg-config --cflags gtk4 vte-2.91-gtk4 gtksourceview-5)
 debug: $(BIN)
 
 clean:
-	rm -f $(BIN)
+	rm -rf $(BUILDDIR)
 
 .PHONY: all debug clean

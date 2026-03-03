@@ -89,4 +89,44 @@ ninja: build stopped: subcommand failed.
 
 - vytvor v docs/architecture.md, docs/changelog.md, claude.md, readme.md;
 
-- vytvor .gitignore
+- vytvor .gitignore;
+
+
+-- ver. 0.2
+
+- rozdel ed.c na ssh editor a file cast, terminal proste na logicke casti;
+
+- vytvor aj build adresar, podla standardov;
+
+- nech sa daju tabs (editor) zatvarat, tiez ten vyrazny modry pruzok daj prec, daj tam nieco tensie a menej intenzivnu farbu;
+
+- pridaj menu standardne, napriklad: - subor, otvorit subor, novy subor, otvorit adresar;
+
+- menu je light, malo by byt dark;
+- pridaj okno nastavenia, nastavy sa tam velkost a font pre editor, font pre file browser, font pre terminal. tiez sa tam nastavy cisla riadkov a velkost fontu.
+
+- dobre, to preblikava, urob zatial to, ze vsetko bude light tema, cely editor, vsetko;
+
+- cisla riadkov sa neukazuju, tiez tam pridaj velkost pisma pre cisla riadkov;
+
+- zmen spravanie file browsera: klik na adresar otvory/zatvory adresar, subor - zobrazi obsah v editore;
+
+- ked kliknem na adresar a je zatvoreny otvori sa, ak je otvoreny a kliknem na neho zatvori sa;
+- pri pohybe sipkami klavesnicou, otvaraju sa subory/adresare len na enter;
+
+- terminal vzdy ukazuje adresar, ktory je otvoreny cez IDE;
+
+- nech aj terminal sa da pridavat do tabs;
+
+- ked sa pripajam na ssh nech je tam aj heslo, ktore sa zadava a nech sa naraz pripoji aj terminal a nech sa nezadava do terminalu;
+
+- do menu pridaj view - pre zobrazenie terminalu, file browser;
+- a Files a Terminal daj prec;
+
+- stale tam je Files, Terminal, tiez do menu presun ssh a disconnect;
+
+- line numbers neakceptuju velkost pisma z nastavenia;
+
+- line numbers nemaju velkost pisma ktore je v okne nastavenia, ked zmenim na lubovolne velkosti pisma, stale bude rovnake;
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, claude.md, readme.md;
