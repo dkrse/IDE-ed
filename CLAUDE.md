@@ -17,11 +17,11 @@ make clean    # remove build directory
 ### Architecture
 - `EdApp` struct holds all application state (defined in `src/ed.h`)
 - `src/ed.h` — shared header (types, forward declarations)
-- `src/ui.c` — CSS (light theme), menubar, key bindings, settings dialog, search bar UI, status bar, activate, main
+- `src/ui.c` — CSS (light theme), menubar, key bindings, settings dialog/persistence, Go-to-Line dialog, search bar UI, status bar, activate, main
 - `src/editor.c` — tabs, file I/O, GtkSourceView, search/replace, Save As, unsaved changes, file monitoring, SSH polling
 - `src/file_browser.c` — EdFileItem GObject, GtkTreeListModel, local/remote populate, inotify, CRUD, drag & drop
 - `src/terminal.c` — tabbed VTE terminals, spawn shell, child-exited handler
-- `src/ssh.c` — SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, argv-based async SSH
+- `src/ssh.c` — SSH dialog (with password), ControlMaster (g_mkdtemp socket), SSH_ASKPASS, spawn_ssh_session, argv-based async SSH, connection feedback
 - `src/indenter.c` — EdIndenter GtkSourceIndenter (smart auto-indent)
 - See `docs/architecture.md` for layout, widget hierarchy, and SSH flow
 - See `docs/diagrams.md` for mermaid diagrams of all major subsystems
@@ -34,7 +34,7 @@ make clean    # remove build directory
 - SSH: ControlMaster multiplexing, password via SSH_ASKPASS (no terminal interaction)
 - **No `system()` calls** — all external processes spawned via `g_spawn_async`/`g_spawn_sync` with argv arrays
 - **Shell quoting** — use `g_shell_quote()` for all user-supplied paths/identifiers in remote commands
-- **Secure temp files** — use `g_mkstemp()` + `fchmod()`, never predictable paths
+- **Secure temp files** — use `g_mkstemp()` + `fchmod()`, never predictable paths; SSH socket in `g_mkdtemp()` directory
 - **Tab identity** — find `TabInfo` by `page_widget` pointer (GtkOverlay wrapping scrolled window), not array index, to survive tab reordering
 - File browser: `GtkListView` + `GtkTreeListModel` + `EdFileItem` GObject, single-click/Enter to open
 - Editor: `GtkSourceView` with line numbers, `gutterrenderer` CSS node for gutter font, line height via `pixels_above/below_lines`
@@ -47,7 +47,10 @@ make clean    # remove build directory
 - SSH command optimization: `ssh_build_argv()` builds argv directly, no string→parse round-trip
 - Drag & drop: internal move (GtkDragSource/GtkDropTarget per row in factory bind/unbind), external copy (GdkFileList)
 - Search: shared `GtkSourceSearchSettings`, lazy per-tab `GtkSourceSearchContext`, `GtkRevealer` overlay
-- Scrollbar match marks: `GtkDrawingArea` overlay per tab with cairo yellow ticks
+- Scrollbar match marks: `GtkDrawingArea` overlay per tab with cairo yellow ticks, cached match line positions
+- Settings persistence: `~/.config/ed/settings.ini` via GKeyFile, loaded at startup, saved on Settings Apply
+- Undo/Redo: GTK4 native `gtk_text_buffer_undo/redo`, Ctrl+Z / Ctrl+Shift+Z
+- External drop: no-overwrite policy (local `G_FILE_COPY_NONE`, SSH `test -e` check)
 - Unsaved changes: `GtkAlertDialog` on tab close (Save/Discard/Cancel) and window close (Save All/Discard All/Cancel)
 - Save As: `GtkFileDialog` save dialog, auto-triggered for untitled tabs on Ctrl+S
 - Smart indent: `EdIndenter` implements `GtkSourceIndenter` interface

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0 — 2026-03-04
+
+### Added
+- **Undo/Redo (Ctrl+Z / Ctrl+Shift+Z)** — uses GTK4 native `gtk_text_buffer_undo/redo`; also available in Edit menu
+- **Go-to-Line (Ctrl+G)** — modal dialog to jump to a specific line number; also in Edit menu
+- **Ctrl+Tab / Ctrl+Shift+Tab** — cycle forward/backward through editor tabs with wraparound
+- **Settings persistence** — all settings saved to `~/.config/ed/settings.ini` via GKeyFile; loaded at startup
+- **Cursor position in status bar** — shows "Ln X, Col Y", updated on every cursor move via `notify::cursor-position`
+- **SSH connection feedback** — file browser header shows animated "Connecting." / "Connecting.." / "Connecting..." during connection; shows "Connection failed" on timeout
+
+### Fixed
+- **SSH socket path security** — replaced predictable `/tmp/ed-ssh-PID` with `g_mkdtemp()` random directory + `/ctl` socket inside; directory cleaned up on disconnect
+- **Debug log spam** — `g_message("inotify: ...")` changed to `g_debug()` (hidden in production unless `G_MESSAGES_DEBUG` is set)
+- **draw_match_marks O(n) per frame** — match line positions now cached in `int[]` array, rebuilt only when `occurrences-count` changes; draw function iterates cached array instead of searching all matches
+- **populate_file_store_remote blocking UI** — root SSH directory listing now uses `ssh_run_async()` with callback instead of synchronous `ssh_run()`; extracted shared `parse_remote_ls_into_store()` helper
+- **External drop overwrites files without confirmation** — local copies now use `G_FILE_COPY_NONE` (skip existing files); SSH uploads check `test -e` before uploading and skip if file exists
+- **DnD drag source ref leak** — drag item ref now held via `g_object_set_data_full()` on drag controller (was leaking via `g_signal_connect` user_data)
+- **ssh_build_cmd double quoting** — removed `g_shell_quote()` from ControlPath and user@host in legacy string builder
+- **modified=FALSE before async SSH save** — now set only in async callback on success; local saves remain synchronous
+
 ## 0.7.0 — 2026-03-04
 
 ### Added

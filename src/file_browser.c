@@ -133,6 +133,8 @@ void populate_file_store_remote(EdApp *app, const char *dirpath,
     g_free(output);
 }
 
+static void parse_remote_ls_into_store(const char *output, GListStore *store);
+
 /* ── Async remote directory expand ──────────────────────────────────── */
 
 typedef struct {
@@ -156,44 +158,7 @@ static void on_remote_dir_finish(GObject *source G_GNUC_UNUSED,
         goto out;
     }
 
-    /* parse output — same logic as populate_file_store_remote */
-    char *resolved_dir = NULL;
-    char **lines = g_strsplit(output, "\n", -1);
-    int listing_start = 0;
-
-    for (int i = 0; lines[i]; i++) {
-        if (strcmp(lines[i], "---") == 0) {
-            listing_start = i + 1;
-            break;
-        }
-        if (i == 0 && lines[i][0])
-            resolved_dir = g_strdup(lines[i]);
-    }
-
-    if (resolved_dir) {
-        for (int i = listing_start; lines[i] && lines[i][0]; i++) {
-            char *entry = lines[i];
-            gboolean is_dir = FALSE;
-            size_t len = strlen(entry);
-            if (len > 0 && entry[len - 1] == '/') {
-                is_dir = TRUE;
-                entry[len - 1] = '\0';
-            }
-            if (entry[0] == '.' || entry[0] == '\0') continue;
-
-            char *fullpath = g_strdup_printf("%s/%s", resolved_dir, entry);
-            EdFileItem *child = ed_file_item_new(
-                is_dir ? "folder-symbolic" : NULL,
-                entry, fullpath, is_dir);
-            g_list_store_append(ctx->item->children, child);
-            g_object_unref(child);
-            g_free(fullpath);
-        }
-        g_list_store_sort(ctx->item->children, cmp_file_items, NULL);
-        g_free(resolved_dir);
-    }
-
-    g_strfreev(lines);
+    parse_remote_ls_into_store(output, ctx->item->children);
     g_free(output);
 
 out:
@@ -444,8 +409,12 @@ static void on_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     if (item->path && item->path[0]) {
         GtkDragSource *drag = gtk_drag_source_new();
         gtk_drag_source_set_actions(drag, GDK_ACTION_MOVE);
-        g_signal_connect(drag, "prepare", G_CALLBACK(on_drag_prepare), item);
-        g_signal_connect(drag, "drag-begin", G_CALLBACK(on_drag_begin), item);
+        g_object_set_data_full(G_OBJECT(drag), "ed-item",
+                               g_object_ref(item), g_object_unref);
+        g_signal_connect(drag, "prepare", G_CALLBACK(on_drag_prepare),
+                         g_object_get_data(G_OBJECT(drag), "ed-item"));
+        g_signal_connect(drag, "drag-begin", G_CALLBACK(on_drag_begin),
+                         g_object_get_data(G_OBJECT(drag), "ed-item"));
         gtk_widget_add_controller(box, GTK_EVENT_CONTROLLER(drag));
         g_object_set_data(G_OBJECT(box), "ed-drag", drag);
     }
@@ -453,7 +422,8 @@ static void on_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
     /* drop target — only directories accept drops */
     if (item->is_dir) {
         GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_MOVE);
-        g_object_set_data(G_OBJECT(drop), "ed-item", item);
+        g_object_set_data_full(G_OBJECT(drop), "ed-item",
+                               g_object_ref(item), g_object_unref);
         g_signal_connect(drop, "drop", G_CALLBACK(on_row_drop), app);
         gtk_widget_add_controller(box, GTK_EVENT_CONTROLLER(drop));
         g_object_set_data(G_OBJECT(box), "ed-drop", drop);
@@ -492,6 +462,62 @@ static void on_factory_unbind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 static void stop_dir_monitor(EdApp *app);
 static void start_dir_monitor(EdApp *app);
 
+static void parse_remote_ls_into_store(const char *output, GListStore *store)
+{
+    char *resolved_dir = NULL;
+    char **lines = g_strsplit(output, "\n", -1);
+    int listing_start = 0;
+
+    for (int i = 0; lines[i]; i++) {
+        if (strcmp(lines[i], "---") == 0) {
+            listing_start = i + 1;
+            break;
+        }
+        if (i == 0 && lines[i][0])
+            resolved_dir = g_strdup(lines[i]);
+    }
+
+    if (resolved_dir) {
+        for (int i = listing_start; lines[i] && lines[i][0]; i++) {
+            char *entry = lines[i];
+            gboolean is_dir = FALSE;
+            size_t len = strlen(entry);
+            if (len > 0 && entry[len - 1] == '/') {
+                is_dir = TRUE;
+                entry[len - 1] = '\0';
+            }
+            if (entry[0] == '.' || entry[0] == '\0') continue;
+
+            char *fullpath = g_strdup_printf("%s/%s", resolved_dir, entry);
+            EdFileItem *item = ed_file_item_new(
+                is_dir ? "folder-symbolic" : NULL,
+                entry, fullpath, is_dir);
+            g_list_store_append(store, item);
+            g_object_unref(item);
+            g_free(fullpath);
+        }
+        g_list_store_sort(store, cmp_file_items, NULL);
+        g_free(resolved_dir);
+    }
+
+    g_strfreev(lines);
+}
+
+static void on_root_remote_ls_finish(GObject *source G_GNUC_UNUSED,
+                                      GAsyncResult *result, gpointer data)
+{
+    EdApp *app = data;
+    GError *err = NULL;
+    char *output = ssh_run_async_finish(result, &err);
+    if (!output) {
+        g_warning("Remote root ls failed: %s", err ? err->message : "unknown");
+        g_clear_error(&err);
+        return;
+    }
+    parse_remote_ls_into_store(output, app->file_store);
+    g_free(output);
+}
+
 void refresh_file_browser(EdApp *app)
 {
     g_list_store_remove_all(app->file_store);
@@ -500,7 +526,8 @@ void refresh_file_browser(EdApp *app)
         char *title = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
         gtk_label_set_text(GTK_LABEL(app->file_header_label), title);
         g_free(title);
-        populate_file_store_remote(app, "~", app->file_store);
+        ssh_run_async(app, "cd ~ && pwd && echo '---' && ls -1pA",
+                      on_root_remote_ls_finish, app);
     } else {
         char *cwd = g_get_current_dir();
         char *basename = g_path_get_basename(cwd);
@@ -540,7 +567,7 @@ static gboolean on_inotify_event(int fd, GIOCondition cond G_GNUC_UNUSED,
         /* just drain — we only care that something changed */
     }
 
-    g_message("inotify: change detected");
+    g_debug("inotify: change detected");
 
     /* debounce: reset timer on each batch */
     if (app->dir_debounce_id)
@@ -595,7 +622,7 @@ static void start_dir_monitor(EdApp *app)
     app->inotify_source_id = g_unix_fd_add(app->inotify_fd, G_IO_IN,
                                             on_inotify_event, app);
 
-    g_message("inotify: watching %s (fd=%d wd=%d)",
+    g_debug("inotify: watching %s (fd=%d wd=%d)",
               cwd, app->inotify_fd, app->inotify_wd);
     g_free(cwd);
 }
@@ -1129,7 +1156,13 @@ static void copy_recursive(const char *src, const char *dest_dir)
     } else {
         GFile *src_f = g_file_new_for_path(src);
         GFile *dest_f = g_file_new_for_path(dest);
-        g_file_copy(src_f, dest_f, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, NULL);
+        GError *err = NULL;
+        if (!g_file_copy(src_f, dest_f, G_FILE_COPY_NONE, NULL, NULL, NULL, &err)) {
+            /* skip if already exists, warn on other errors */
+            if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_EXISTS))
+                g_warning("Copy failed: %s", err->message);
+            g_error_free(err);
+        }
         g_object_unref(src_f);
         g_object_unref(dest_f);
     }
@@ -1180,6 +1213,21 @@ static gboolean on_file_drop(GtkDropTarget *target G_GNUC_UNUSED,
                     char *basename = g_path_get_basename(path);
                     char *remote_path = g_strdup_printf("%s/%s", target_dir, basename);
                     char *q_remote = g_shell_quote(remote_path);
+
+                    /* check if remote file already exists — skip if so */
+                    char *test_cmd = g_strdup_printf("test -e %s && echo EXISTS", q_remote);
+                    char *test_out = ssh_run(app, test_cmd);
+                    g_free(test_cmd);
+                    if (test_out && g_str_has_prefix(test_out, "EXISTS")) {
+                        g_warning("Skipping upload: %s already exists", remote_path);
+                        g_free(test_out);
+                        g_free(q_remote);
+                        g_free(remote_path);
+                        g_free(basename);
+                        g_free(path);
+                        continue;
+                    }
+                    g_free(test_out);
                     g_free(remote_path);
                     char *contents = NULL;
                     gsize len = 0;

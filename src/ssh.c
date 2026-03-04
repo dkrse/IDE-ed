@@ -30,15 +30,11 @@ static char **ssh_build_argv(EdApp *app, const char *remote_cmd)
 /* Legacy string builder — only used by save_current_tab for stdin pipe */
 char *ssh_build_cmd(EdApp *app, const char *remote_cmd)
 {
-    char *q_ctl = g_shell_quote(app->ssh_ctl_path);
     char *q_user_host = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
-    char *q_uh = g_shell_quote(q_user_host);
     char *cmd = g_strdup_printf(
         "ssh -o ControlPath=%s -p %d %s -- %s",
-        q_ctl, app->ssh_port, q_uh, remote_cmd);
-    g_free(q_ctl);
+        app->ssh_ctl_path, app->ssh_port, q_user_host, remote_cmd);
     g_free(q_user_host);
-    g_free(q_uh);
     return cmd;
 }
 
@@ -135,6 +131,12 @@ void ssh_stop_master(EdApp *app)
     g_free(ctl_opt);
     g_free(userhost);
 
+    /* remove socket directory */
+    {
+        char *dir = g_path_get_dirname(app->ssh_ctl_path);
+        rmdir(dir);
+        g_free(dir);
+    }
     g_free(app->ssh_ctl_path);
     app->ssh_ctl_path = NULL;
 
@@ -233,6 +235,7 @@ static gboolean poll_ssh_master_then_connect(gpointer data)
     EdApp *app = ctx->app;
 
     if (!app->ssh_ctl_path || !app->ssh_connected) {
+        gtk_label_set_text(GTK_LABEL(app->file_header_label), "Files");
         g_free(ctx);
         return G_SOURCE_REMOVE;
     }
@@ -247,6 +250,15 @@ static gboolean poll_ssh_master_then_connect(gpointer data)
     }
 
     ctx->attempts++;
+
+    /* progress feedback in file browser header */
+    {
+        int dots = (ctx->attempts % 3) + 1;
+        char label[64];
+        snprintf(label, sizeof(label), "Connecting%.*s", dots, "...");
+        gtk_label_set_text(GTK_LABEL(app->file_header_label), label);
+    }
+
     if (ctx->attempts >= SSH_POLL_MAX_ATTEMPTS) {
         g_warning("SSH connection timed out after %d seconds",
                   SSH_POLL_TIMEOUT_MS / 1000);
@@ -255,6 +267,8 @@ static gboolean poll_ssh_master_then_connect(gpointer data)
         g_free(app->ssh_ctl_path); app->ssh_ctl_path = NULL;
         g_free(app->ssh_host); app->ssh_host = NULL;
         g_free(app->ssh_user); app->ssh_user = NULL;
+        gtk_label_set_text(GTK_LABEL(app->file_header_label),
+                           "Connection failed");
         g_free(ctx);
         return G_SOURCE_REMOVE;
     }
@@ -289,8 +303,17 @@ static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
         sd->app->ssh_user = g_strdup(user);
         sd->app->ssh_port = atoi(port);
         if (sd->app->ssh_port <= 0) sd->app->ssh_port = 22;
-        sd->app->ssh_ctl_path = g_strdup_printf(
-            "/tmp/ed-ssh-%d", getpid());
+        {
+            char *tmpdir = g_strdup("/tmp/ed-ssh-XXXXXX");
+            if (!g_mkdtemp(tmpdir)) {
+                g_free(tmpdir);
+                gtk_window_destroy(GTK_WINDOW(sd->dialog));
+                g_free(sd);
+                return;
+            }
+            sd->app->ssh_ctl_path = g_build_filename(tmpdir, "ctl", NULL);
+            g_free(tmpdir);
+        }
         sd->app->ssh_connected = TRUE;
 
         /* establish ControlMaster in background with password */

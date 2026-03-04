@@ -1,6 +1,9 @@
 #include "ed.h"
 #include <sys/inotify.h>
 
+static void save_settings(EdApp *app);
+static void load_settings(EdApp *app);
+
 /* ── CSS — Zed One Dark inspired ───────────────────────────────────── */
 
 void load_css(void)
@@ -499,6 +502,22 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
 {
     EdApp *app = data;
 
+    /* Ctrl+Tab / Ctrl+Shift+Tab — switch tabs (no other modifier check) */
+    if ((state & GDK_CONTROL_MASK) &&
+        (keyval == GDK_KEY_Tab || keyval == GDK_KEY_ISO_Left_Tab)) {
+        int n = gtk_notebook_get_n_pages(GTK_NOTEBOOK(app->notebook));
+        if (n > 1) {
+            int cur = gtk_notebook_get_current_page(GTK_NOTEBOOK(app->notebook));
+            if (keyval == GDK_KEY_ISO_Left_Tab || (state & GDK_SHIFT_MASK))
+                gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook),
+                                               (cur - 1 + n) % n);
+            else
+                gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook),
+                                               (cur + 1) % n);
+        }
+        return TRUE;
+    }
+
     if (!(state & GDK_CONTROL_MASK))
         return FALSE;
 
@@ -526,6 +545,21 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     case GDK_KEY_h:
         show_replace_bar(app);
         return TRUE;
+    case GDK_KEY_g:
+        show_goto_line_dialog(app);
+        return TRUE;
+    case GDK_KEY_z:
+    case GDK_KEY_Z:
+    {
+        TabInfo *tab = get_current_tab(app);
+        if (tab) {
+            if (state & GDK_SHIFT_MASK)
+                gtk_text_buffer_redo(GTK_TEXT_BUFFER(tab->buffer));
+            else
+                gtk_text_buffer_undo(GTK_TEXT_BUFFER(tab->buffer));
+        }
+        return TRUE;
+    }
     case GDK_KEY_1:
         on_toggle_files(NULL, app);
         return TRUE;
@@ -611,6 +645,7 @@ static void on_settings_apply(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     apply_style_scheme(app);
     apply_browser_font(app);
     apply_terminal_font(app);
+    save_settings(app);
 
     gtk_window_destroy(GTK_WINDOW(sd->dialog));
     g_free(sd);
@@ -842,6 +877,94 @@ static void on_action_close_tab(GSimpleAction *action G_GNUC_UNUSED,
     close_current_tab((EdApp *)data);
 }
 
+/* ── Go-to-Line dialog ─────────────────────────────────────────────── */
+
+static void on_goto_line_response(GtkButton *btn G_GNUC_UNUSED, gpointer data);
+
+typedef struct {
+    EdApp *app;
+    GtkWidget *dialog;
+    GtkWidget *entry;
+} GotoLineDialog;
+
+static gboolean on_goto_key(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
+                              guint keyval, guint keycode G_GNUC_UNUSED,
+                              GdkModifierType state G_GNUC_UNUSED, gpointer data)
+{
+    GotoLineDialog *gd = data;
+    if (keyval == GDK_KEY_Escape) {
+        gtk_window_destroy(GTK_WINDOW(gd->dialog));
+        g_free(gd);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        on_goto_line_response(NULL, gd);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_goto_line_response(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    GotoLineDialog *gd = data;
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(gd->entry));
+    int line = atoi(text);
+    if (line > 0) {
+        TabInfo *tab = get_current_tab(gd->app);
+        if (tab) {
+            GtkTextIter iter;
+            gtk_text_buffer_get_iter_at_line(GTK_TEXT_BUFFER(tab->buffer),
+                                              &iter, line - 1);
+            gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(tab->buffer), &iter);
+            gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(tab->view),
+                                          &iter, 0.2, FALSE, 0, 0);
+            gtk_widget_grab_focus(GTK_WIDGET(tab->view));
+        }
+    }
+    gtk_window_destroy(GTK_WINDOW(gd->dialog));
+    g_free(gd);
+}
+
+void show_goto_line_dialog(EdApp *app)
+{
+    GotoLineDialog *gd = g_new0(GotoLineDialog, 1);
+    gd->app = app;
+
+    gd->dialog = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(gd->dialog), "Go to Line");
+    gtk_window_set_transient_for(GTK_WINDOW(gd->dialog), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(gd->dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(gd->dialog), 260, -1);
+    gtk_window_set_resizable(GTK_WINDOW(gd->dialog), FALSE);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+    gtk_widget_set_margin_top(box, 12);
+    gtk_widget_set_margin_bottom(box, 12);
+
+    GtkWidget *lbl = gtk_label_new("Line:");
+    gtk_box_append(GTK_BOX(box), lbl);
+
+    gd->entry = gtk_entry_new();
+    gtk_entry_set_input_purpose(GTK_ENTRY(gd->entry), GTK_INPUT_PURPOSE_DIGITS);
+    gtk_widget_set_hexpand(gd->entry, TRUE);
+    gtk_box_append(GTK_BOX(box), gd->entry);
+
+    GtkWidget *go_btn = gtk_button_new_with_label("Go");
+    gtk_widget_add_css_class(go_btn, "suggested-action");
+    g_signal_connect(go_btn, "clicked", G_CALLBACK(on_goto_line_response), gd);
+    gtk_box_append(GTK_BOX(box), go_btn);
+
+    GtkEventController *key = gtk_event_controller_key_new();
+    g_signal_connect(key, "key-pressed", G_CALLBACK(on_goto_key), gd);
+    gtk_widget_add_controller(gd->entry, key);
+
+    gtk_window_set_child(GTK_WINDOW(gd->dialog), box);
+    gtk_window_present(GTK_WINDOW(gd->dialog));
+    gtk_widget_grab_focus(gd->entry);
+}
+
 static void on_action_find(GSimpleAction *action G_GNUC_UNUSED,
                            GVariant *param G_GNUC_UNUSED, gpointer data)
 {
@@ -852,6 +975,26 @@ static void on_action_find_replace(GSimpleAction *action G_GNUC_UNUSED,
                                     GVariant *param G_GNUC_UNUSED, gpointer data)
 {
     show_replace_bar((EdApp *)data);
+}
+
+static void on_action_undo(GSimpleAction *action G_GNUC_UNUSED,
+                           GVariant *param G_GNUC_UNUSED, gpointer data)
+{
+    TabInfo *tab = get_current_tab((EdApp *)data);
+    if (tab) gtk_text_buffer_undo(GTK_TEXT_BUFFER(tab->buffer));
+}
+
+static void on_action_redo(GSimpleAction *action G_GNUC_UNUSED,
+                           GVariant *param G_GNUC_UNUSED, gpointer data)
+{
+    TabInfo *tab = get_current_tab((EdApp *)data);
+    if (tab) gtk_text_buffer_redo(GTK_TEXT_BUFFER(tab->buffer));
+}
+
+static void on_action_goto_line(GSimpleAction *action G_GNUC_UNUSED,
+                                 GVariant *param G_GNUC_UNUSED, gpointer data)
+{
+    show_goto_line_dialog((EdApp *)data);
 }
 
 static void on_action_settings(GSimpleAction *action G_GNUC_UNUSED,
@@ -905,8 +1048,11 @@ static const GActionEntry app_actions[] = {
     { "save",            on_action_save,            NULL, NULL, NULL, {0} },
     { "save-as",         on_action_save_as,         NULL, NULL, NULL, {0} },
     { "close-tab",       on_action_close_tab,       NULL, NULL, NULL, {0} },
+    { "undo",            on_action_undo,             NULL, NULL, NULL, {0} },
+    { "redo",            on_action_redo,             NULL, NULL, NULL, {0} },
     { "find",            on_action_find,             NULL, NULL, NULL, {0} },
     { "find-replace",    on_action_find_replace,     NULL, NULL, NULL, {0} },
+    { "goto-line",       on_action_goto_line,        NULL, NULL, NULL, {0} },
     { "settings",        on_action_settings,        NULL, NULL, NULL, {0} },
     { "toggle-files",    on_action_toggle_files,    NULL, NULL, NULL, {0} },
     { "toggle-terminal", on_action_toggle_terminal, NULL, NULL, NULL, {0} },
@@ -925,8 +1071,11 @@ static GMenuModel *build_menubar(void)
     g_menu_append(file_menu, "Close Tab",       "app.close-tab");
 
     GMenu *edit_menu = g_menu_new();
+    g_menu_append(edit_menu, "Undo",               "app.undo");
+    g_menu_append(edit_menu, "Redo",               "app.redo");
     g_menu_append(edit_menu, "Find…",              "app.find");
     g_menu_append(edit_menu, "Find and Replace…", "app.find-replace");
+    g_menu_append(edit_menu, "Go to Line…",       "app.goto-line");
     g_menu_append(edit_menu, "Settings…",         "app.settings");
 
     GMenu *view_menu = g_menu_new();
@@ -1006,6 +1155,69 @@ static gboolean on_window_close_request(GtkWindow *win G_GNUC_UNUSED,
     return TRUE; /* block close until dialog answered */
 }
 
+/* ── Settings persistence ──────────────────────────────────────────── */
+
+static char *settings_path(void)
+{
+    char *dir = g_build_filename(g_get_user_config_dir(), "ed", NULL);
+    g_mkdir_with_parents(dir, 0755);
+    char *path = g_build_filename(dir, "settings.ini", NULL);
+    g_free(dir);
+    return path;
+}
+
+static void save_settings(EdApp *app)
+{
+    GKeyFile *kf = g_key_file_new();
+    g_key_file_set_string(kf,  "editor", "font",       app->editor_font);
+    g_key_file_set_integer(kf, "editor", "font-size",   app->editor_font_size);
+    g_key_file_set_boolean(kf, "editor", "line-numbers", app->show_line_numbers);
+    g_key_file_set_integer(kf, "editor", "line-number-size", app->line_number_font_size);
+    g_key_file_set_double(kf,  "editor", "line-height", app->line_height);
+    g_key_file_set_string(kf,  "editor", "scheme",      app->style_scheme);
+    g_key_file_set_string(kf,  "browser", "font",       app->browser_font);
+    g_key_file_set_integer(kf, "browser", "font-size",   app->browser_font_size);
+    g_key_file_set_string(kf,  "terminal", "font",      app->terminal_font);
+    g_key_file_set_integer(kf, "terminal", "font-size",  app->terminal_font_size);
+
+    char *path = settings_path();
+    g_key_file_save_to_file(kf, path, NULL);
+    g_free(path);
+    g_key_file_free(kf);
+}
+
+static void load_settings(EdApp *app)
+{
+    char *path = settings_path();
+    GKeyFile *kf = g_key_file_new();
+    if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL)) {
+        g_free(path);
+        g_key_file_free(kf);
+        return;
+    }
+    g_free(path);
+
+    char *s;
+    s = g_key_file_get_string(kf, "editor", "font", NULL);
+    if (s) { g_free(app->editor_font); app->editor_font = s; }
+    app->editor_font_size = g_key_file_get_integer(kf, "editor", "font-size", NULL) ?: app->editor_font_size;
+    app->show_line_numbers = g_key_file_has_key(kf, "editor", "line-numbers", NULL)
+        ? g_key_file_get_boolean(kf, "editor", "line-numbers", NULL) : app->show_line_numbers;
+    app->line_number_font_size = g_key_file_get_integer(kf, "editor", "line-number-size", NULL) ?: app->line_number_font_size;
+    double lh = g_key_file_get_double(kf, "editor", "line-height", NULL);
+    if (lh >= 0.8 && lh <= 3.0) app->line_height = lh;
+    s = g_key_file_get_string(kf, "editor", "scheme", NULL);
+    if (s) { g_free(app->style_scheme); app->style_scheme = s; }
+    s = g_key_file_get_string(kf, "browser", "font", NULL);
+    if (s) { g_free(app->browser_font); app->browser_font = s; }
+    app->browser_font_size = g_key_file_get_integer(kf, "browser", "font-size", NULL) ?: app->browser_font_size;
+    s = g_key_file_get_string(kf, "terminal", "font", NULL);
+    if (s) { g_free(app->terminal_font); app->terminal_font = s; }
+    app->terminal_font_size = g_key_file_get_integer(kf, "terminal", "font-size", NULL) ?: app->terminal_font_size;
+
+    g_key_file_free(kf);
+}
+
 /* ── Activate ──────────────────────────────────────────────────────── */
 
 static void activate(GtkApplication *gtkapp, gpointer data)
@@ -1071,6 +1283,10 @@ static void activate(GtkApplication *gtkapp, gpointer data)
     /* status bar */
     app->statusbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(app->statusbar, "statusbar");
+    app->pos_label = gtk_label_new("");
+    gtk_widget_set_halign(app->pos_label, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(app->statusbar), app->pos_label);
+
     app->lang_label = gtk_label_new("Plain Text");
     gtk_widget_set_halign(app->lang_label, GTK_ALIGN_END);
     gtk_widget_set_hexpand(app->lang_label, TRUE);
@@ -1086,6 +1302,8 @@ static void activate(GtkApplication *gtkapp, gpointer data)
 int main(int argc, char *argv[])
 {
     EdApp app = {0};
+    app.inotify_fd = -1;
+    app.inotify_wd = -1;
     app.tabs = g_ptr_array_new();
     app.ssh_port = 22;
     app.editor_font = g_strdup("Monospace");
@@ -1098,6 +1316,7 @@ int main(int argc, char *argv[])
     app.line_number_font_size = 11;
     app.line_height = 1.2;
     app.style_scheme = g_strdup("classic");
+    load_settings(&app);
 
     GtkApplication *gtkapp = gtk_application_new("com.ed.ide",
                                                   G_APPLICATION_DEFAULT_FLAGS);

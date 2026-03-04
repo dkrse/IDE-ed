@@ -259,3 +259,63 @@ Odporúčania na opravu (priorita)
 - dobre, analyzuj ssh cast a vsetko to spracovanie, aby bolo optimalizovane a rychle, a optimalizovana praca s pamatou;
 
 - aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md;
+
+- analyzuj aplikaciu a napis prioritne co je este dolezite doplnit, zmenit, atd.
+`
+P0 — Bugy/Crashe (opraviť hneď)
+  1. inotify_fd = 0 môže zavrieť stdin — EdApp sa inicializuje na {0}, ale fd=0 je stdin. Pri cleanup sa zavolá close(0). Treba inicializovať na -1.
+  2. Use-after-free v close_tab_immediate — tab sa uvoľní (g_free) pred gtk_notebook_remove_page a g_ptr_array_remove_index. Ak remove_page triggrne switch-page signal, prístup k uvoľnenému
+  tabu. Treba zmeniť poradie: najprv odstrániť z poľa, potom odstrániť stránku, potom uvoľniť.
+  3. Dangling pointery v drag & drop — on_drag_prepare/on_drag_begin držia pointer na EdFileItem ale ten je unrefnutý v on_factory_bind. Treba pridať ref.
+  4. ssh_build_cmd dvojité quotovanie ControlPath — g_shell_quote na ctl_path spôsobí, že SSH hľadá socket s úvodzovkami v názve. Remote save cez save_current_tab nefunguje.
+  5. modified = FALSE pred async SSH uložením — ak save zlyhá, tab je už označený ako uložený = tichá strata dát.
+
+  P1 — Chýbajúce základné funkcie
+
+  6. Žiadne Undo/Redo — Ctrl+Z / Ctrl+Shift+Z nie sú naviazané (GtkSourceBuffer to podporuje natívne)
+  7. Nastavenia sa neukladajú — po každom spustení sa všetko resetuje na defaults
+  8. Žiadne Go-to-Line (Ctrl+G) — dôležité pre navigáciu z chýb kompilátora
+  9. Ctrl+Tab na prepínanie tabov — jediny spôsob prepnúť je klik myšou
+
+  P2 — UX / Bezpečnosť / Výkon
+
+  10. Predvídateľná SSH socket cesta (/tmp/ed-ssh-PID) — bezpečnostné riziko, použiť g_mkdtemp
+  11. Debug spam g_message("inotify: change detected") v produkcii
+  12. Chýba cursor position v status bare — changelog tvrdí že existuje, ale kód zobrazuje len jazyk
+  13. draw_match_marks je O(n) na každý frame — iteruje všetky matche synchronne pri každom prekreslení
+  14. populate_file_store_remote blokuje UI — synchronné ssh_run() pri refreshi koreňového adresára
+  15. Žiadny feedback počas SSH pripájania — po kliknutí na Connect dialóg zmizne, 30s žiadna indikácia
+  16. External drop prepisuje súbory bez potvrdenia
+`
+- vykonaj nasledujuce veci:
+  1. inotify_fd = 0 môže zavrieť stdin — EdApp sa inicializuje na {0}, ale fd=0 je stdin. Pri cleanup sa zavolá close(0). Treba inicializovať na -1.
+  2. Use-after-free v close_tab_immediate — tab sa uvoľní (g_free) pred gtk_notebook_remove_page a g_ptr_array_remove_index. Ak remove_page triggrne switch-page signal, prístup k uvoľnenému
+  tabu. Treba zmeniť poradie: najprv odstrániť z poľa, potom odstrániť stránku, potom uvoľniť.
+  3. Dangling pointery v drag & drop — on_drag_prepare/on_drag_begin držia pointer na EdFileItem ale ten je unrefnutý v on_factory_bind. Treba pridať ref.
+  4. ssh_build_cmd dvojité quotovanie ControlPath — g_shell_quote na ctl_path spôsobí, že SSH hľadá socket s úvodzovkami v názve. Remote save cez save_current_tab nefunguje.
+  5. modified = FALSE pred async SSH uložením — ak save zlyhá, tab je už označený ako uložený = tichá strata dát.
+
+- vykonaj dalsie veci:
+  6. Žiadne Undo/Redo — Ctrl+Z / Ctrl+Shift+Z nie sú naviazané (GtkSourceBuffer to podporuje natívne)
+  7. Nastavenia sa neukladajú — po každom spustení sa všetko resetuje na defaults
+  8. Žiadne Go-to-Line (Ctrl+G) — dôležité pre navigáciu z chýb kompilátora
+  9. Ctrl+Tab na prepínanie tabov — jediny spôsob prepnúť je klik myšou
+
+- vykonaj nasledujuce veci:
+  10. Predvídateľná SSH socket cesta (/tmp/ed-ssh-PID) — bezpečnostné riziko, použiť g_mkdtemp
+  11. Debug spam g_message("inotify: change detected") v produkcii
+  12. Chýba cursor position v status bare — changelog tvrdí že existuje, ale kód zobrazuje len jazyk
+  13. draw_match_marks je O(n) na každý frame — iteruje všetky matche synchronne pri každom prekreslení
+  14. populate_file_store_remote blokuje UI — synchronné ssh_run() pri refreshi koreňového adresára
+  15. Žiadny feedback počas SSH pripájania — po kliknutí na Connect dialóg zmizne, 30s žiadna indikácia
+  16. External drop prepisuje súbory bez potvrdenia
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md;
+
+- vytvor docs/price.md, odhadni cenu aplikacie, ale kriticky realisticky, rozpis a odovodni;
+
+- do docs/price.md este pridaj aj porovnanie rychlosti spracovania textu, reakcie, preblikavanie v porovnani s inymi nastrojmi, zed, vscode, atd. ci je to aspon toto v nieco lepsie, kedze je to v jazyku c napisane;
+
+- bude sa prerobit na highlighting a nacitavanie velkych suborov, ako zed, vscode? neimplementuj len napis;
+
+- keby sa napisal vlastny engine, co je lepsie GTK 4 alebo QT? aby to bolo ako zed, funkcionalita taka ako teraz cca;

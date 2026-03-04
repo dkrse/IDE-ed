@@ -13,12 +13,12 @@ graph TB
             FB["File Browser<br/>• Tree view<br/>• CRUD context menu<br/>• Drag & drop<br/>• inotify refresh"]
             subgraph Right["Editor + Terminal"]
                 direction TB
-                Editor["Tabbed Editor<br/>• GtkSourceView<br/>• Find & Replace<br/>• Match highlights<br/>• Save / Save As"]
+                Editor["Tabbed Editor<br/>• GtkSourceView<br/>• Find & Replace<br/>• Undo / Redo<br/>• Go to Line<br/>• Match highlights<br/>• Save / Save As"]
                 Term["Tabbed Terminals<br/>• VTE shells<br/>• Local / SSH"]
             end
         end
 
-        StatusBar["Status Bar — Language"]
+        StatusBar["Status Bar — Ln:Col | Language"]
     end
 
     SSH["SSH ControlMaster<br/>Remote files & terminal"]
@@ -124,8 +124,9 @@ graph TD
     Settings --> CTX
     CTX --> Buffer
     CTX -->|occurrences-count| UpdateCount["update_match_count()<br/>'N of M'"]
-    CTX -->|occurrences-count| Redraw["redraw_match_overlays()<br/>yellow ticks"]
-    Redraw --> Overlay
+    CTX -->|occurrences-count| Redraw["redraw_match_overlays()"]
+    Redraw -->|rebuild_match_lines_cache| Cache["int[] match_lines<br/>(cached line numbers)"]
+    Cache --> Overlay
 
     subgraph "Search Bar (GtkRevealer)"
         FindEntry["Find entry"]
@@ -147,14 +148,17 @@ graph TD
 graph TD
     Dialog["SSH Dialog<br/>host, port, user, password"]
     Askpass["create_askpass_script()<br/>g_mkstemp + fchmod"]
+    SocketDir["g_mkdtemp(/tmp/ed-ssh-XXXXXX)<br/>socket = dir/ctl"]
     Master["ssh -M -N -o ControlMaster=yes<br/>(background, via g_spawn_async)"]
     Poll["poll_ssh_master_then_connect()<br/>check socket every 300ms"]
+    Feedback["Header: 'Connecting...'<br/>(animated dots)"]
     Timeout{"> 30s?"}
     Connected["Connected"]
 
-    Dialog --> Askpass --> Master --> Poll
-    Poll --> Timeout
-    Timeout -->|Yes| Fail["Cleanup + warning"]
+    Dialog --> Askpass --> SocketDir --> Master --> Poll
+    Poll --> Feedback
+    Feedback --> Timeout
+    Timeout -->|Yes| Fail["Header: 'Connection failed'<br/>cleanup"]
     Timeout -->|No| SocketExists{"Socket exists?"}
     SocketExists -->|No| Poll
     SocketExists -->|Yes| Connected
@@ -230,7 +234,7 @@ graph LR
     ExtFiles --> DropTree --> Copy
 
     Move --> Refresh["refresh_dir_by_path()<br/>(targeted refresh)"]
-    Copy --> Refresh
+    Copy -->|"skip existing"| Refresh
 ```
 
 ## Window Close Guard
@@ -245,4 +249,14 @@ graph TD
     SaveLoop --> Destroy["gtk_window_destroy()"]
     Dialog -->|Discard All| Destroy
     Dialog -->|Cancel| Block["Return TRUE<br/>(block close)"]
+```
+
+## Settings Persistence
+
+```mermaid
+graph LR
+    Startup["main()"] -->|load_settings| INI["~/.config/ed/settings.ini<br/>(GKeyFile)"]
+    INI --> Defaults["Override defaults:<br/>fonts, sizes, scheme,<br/>line numbers, line height"]
+
+    Settings["Settings Dialog<br/>Apply"] -->|save_settings| INI
 ```

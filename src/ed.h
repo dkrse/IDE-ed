@@ -39,6 +39,8 @@ typedef struct {
     gboolean modified;
     GtkSourceSearchContext *search_ctx;
     GtkWidget *match_overlay;   /* GtkDrawingArea for scrollbar match marks */
+    int *match_lines;           /* cached array of match line numbers */
+    int match_lines_count;      /* number of entries in match_lines */
     GtkWidget *page_widget;     /* overlay wrapping scrolled, used as notebook page */
     GFileMonitor *file_monitor; /* local file change monitor */
     gint64 remote_mtime;        /* last known mtime for SSH files (epoch seconds) */
@@ -84,6 +86,7 @@ typedef struct {
     /* status bar */
     GtkWidget *statusbar;
     GtkWidget *lang_label;
+    GtkWidget *pos_label;
 
     /* terminal */
     GtkWidget *term_box;        /* outer box with header */
@@ -155,6 +158,7 @@ void        reload_tab_if_changed(EdApp *app, TabInfo *tab);
 void        setup_file_monitor(EdApp *app, TabInfo *tab);
 void        start_ssh_file_polling(EdApp *app);
 void        stop_ssh_file_polling(EdApp *app);
+void        show_goto_line_dialog(EdApp *app);
 void        show_search_bar(EdApp *app);
 void        show_replace_bar(EdApp *app);
 void        hide_search_bar(EdApp *app);

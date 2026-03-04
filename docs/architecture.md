@@ -21,7 +21,7 @@ ed is a modular GTK4 IDE written in C, split across 7 source files with a shared
 │ context  │  GtkNotebook (tabbed terminals)                  │
 │ menu     │    VteTerminal per tab                           │
 ├──────────┴──────────────────────────────────────────────────┤
-│ Status bar: [language]                                      │
+│ Status bar: [Ln X, Col Y]              [language]            │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -66,11 +66,11 @@ graph TD
 ```
 src/
 ├── ed.h             Shared header (EdApp, TabInfo, EdFileItem, EdIndenter, forward declarations)
-├── ui.c             CSS, menubar, key bindings, settings dialog, search bar UI, status bar, activate, main
+├── ui.c             CSS, menubar, key bindings, settings dialog/persistence, Go-to-Line, search bar UI, status bar, activate, main
 ├── editor.c         Tab management, file I/O, GtkSourceView, search/replace, Save As, unsaved changes, file monitoring, SSH polling
 ├── file_browser.c   EdFileItem GObject, GtkTreeListModel, populate local/remote, inotify, CRUD, drag & drop
 ├── terminal.c       Tabbed VTE terminals, spawn shell, child-exited handler, apply_terminal_font
-├── ssh.c            SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, argv-based async SSH
+├── ssh.c            SSH dialog (with password), ControlMaster (g_mkdtemp socket), SSH_ASKPASS, spawn_ssh_session, argv-based async SSH, connection feedback
 └── indenter.c       EdIndenter GtkSourceIndenter — smart auto-indent (braces, continuation)
 ```
 
@@ -106,7 +106,7 @@ graph LR
 ## Menu Structure
 
 - **File** — New File, Open File, Open Directory, Save, Save As, Close Tab
-- **Edit** — Find, Find and Replace, Settings
+- **Edit** — Undo, Redo, Find, Find and Replace, Go to Line, Settings
 - **View** — File Browser (toggle), Terminal (toggle)
 - **SSH** — Connect, Disconnect
 
@@ -121,6 +121,11 @@ graph LR
 | Ctrl+T | New tab |
 | Ctrl+F | Find |
 | Ctrl+H | Find and Replace |
+| Ctrl+G | Go to Line |
+| Ctrl+Z | Undo |
+| Ctrl+Shift+Z | Redo |
+| Ctrl+Tab | Next tab |
+| Ctrl+Shift+Tab | Previous tab |
 | Ctrl+1 | Toggle file browser |
 | Ctrl+2 | Toggle terminal |
 | Ctrl++ | Increase font |
@@ -276,7 +281,12 @@ graph TD
 - **Unsaved changes guard** — GtkAlertDialog on tab close and window close
 - **Save As** — GtkFileDialog for untitled or explicit Ctrl+Shift+S
 - **Find & Replace** — GtkRevealer overlay with search/replace entries, async forward/backward
-- **Scrollbar match marks** — GtkDrawingArea overlay with cairo yellow ticks
+- **Scrollbar match marks** — GtkDrawingArea overlay with cairo yellow ticks, cached match lines (O(1) draw)
+- **Settings persistence** — `~/.config/ed/settings.ini` via GKeyFile, loaded at startup, saved on Apply
+- **Undo/Redo** — GTK4 native `gtk_text_buffer_undo/redo`
+- **SSH socket security** — `g_mkdtemp()` random directory for ControlMaster socket
+- **SSH connection feedback** — animated "Connecting..." in file browser header during connection
+- **External drop safety** — no-overwrite policy (local: `G_FILE_COPY_NONE`, SSH: `test -e` check)
 - **File browser CRUD** — right-click context menu with name dialog for create/rename, confirm for delete
 - **Drag & drop** — internal move (DragSource/DropTarget per row), external copy (GdkFileList)
 - **CSS theming** — light theme, all colors in CSS providers
