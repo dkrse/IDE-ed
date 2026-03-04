@@ -18,10 +18,10 @@ make clean    # remove build directory
 - `EdApp` struct holds all application state (defined in `src/ed.h`)
 - `src/ed.h` — shared header (types, forward declarations)
 - `src/ui.c` — CSS (light theme), menubar, key bindings, settings dialog, search bar UI, status bar, activate, main
-- `src/editor.c` — tabs, file I/O, GtkSourceView, search/replace logic, Save As, unsaved changes dialog
+- `src/editor.c` — tabs, file I/O, GtkSourceView, search/replace, Save As, unsaved changes, file monitoring, SSH polling
 - `src/file_browser.c` — EdFileItem GObject, GtkTreeListModel, local/remote populate, inotify, CRUD, drag & drop
 - `src/terminal.c` — tabbed VTE terminals, spawn shell, child-exited handler
-- `src/ssh.c` — SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, async SSH
+- `src/ssh.c` — SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, argv-based async SSH
 - `src/indenter.c` — EdIndenter GtkSourceIndenter (smart auto-indent)
 - See `docs/architecture.md` for layout, widget hierarchy, and SSH flow
 - See `docs/diagrams.md` for mermaid diagrams of all major subsystems
@@ -39,8 +39,12 @@ make clean    # remove build directory
 - File browser: `GtkListView` + `GtkTreeListModel` + `EdFileItem` GObject, single-click/Enter to open
 - Editor: `GtkSourceView` with line numbers, `gutterrenderer` CSS node for gutter font, line height via `pixels_above/below_lines`
 - Settings: `GtkFontDialogButton` for system font selection (GTK 4.14+)
-- File browser auto-refresh: inotify (`sys/inotify.h`) + `g_unix_fd_add` + debounce, skipped for SSH
+- File browser auto-refresh: inotify (`sys/inotify.h`) + `g_unix_fd_add` + debounce for local directories
 - File browser CRUD: right-click context menu (New File, New Folder, Rename, Delete), works locally and over SSH
+- Targeted dir refresh: `refresh_dir_by_path()` refreshes only affected directory, preserves tree expand state
+- File monitoring (local): `GFileMonitor` per tab, auto-reloads on external change
+- File monitoring (SSH): batched `stat -c %Y` polling every 2s for all open tabs in one SSH call
+- SSH command optimization: `ssh_build_argv()` builds argv directly, no string→parse round-trip
 - Drag & drop: internal move (GtkDragSource/GtkDropTarget per row in factory bind/unbind), external copy (GdkFileList)
 - Search: shared `GtkSourceSearchSettings`, lazy per-tab `GtkSourceSearchContext`, `GtkRevealer` overlay
 - Scrollbar match marks: `GtkDrawingArea` overlay per tab with cairo yellow ticks

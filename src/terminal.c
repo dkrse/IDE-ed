@@ -75,6 +75,7 @@ static void on_terminal_child_exited(VteTerminal *term,
     EdApp *app = data;
 
     if (app->ssh_connected) {
+        stop_ssh_file_polling(app);
         app->ssh_connected = FALSE;
         g_free(app->ssh_host); app->ssh_host = NULL;
         g_free(app->ssh_user); app->ssh_user = NULL;

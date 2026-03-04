@@ -7,6 +7,15 @@ static void draw_match_marks(GtkDrawingArea *area, cairo_t *cr,
                               int width, int height, gpointer data);
 static void on_occurrences_changed(GtkSourceSearchContext *ctx,
                                     GParamSpec *pspec, gpointer data);
+static void on_local_file_read_finish(GObject *source, GAsyncResult *result,
+                                       gpointer data);
+typedef struct {
+    EdApp *app;
+    GtkWidget *page_widget;
+    char *filepath;
+} AsyncRemoteCtx;
+static void on_remote_file_read_finish(GObject *source, GAsyncResult *result,
+                                        gpointer data);
 
 /* ── Helpers ───────────────────────────────────────────────────────── */
 
@@ -65,6 +74,10 @@ void close_tab_immediate(EdApp *app, TabInfo *tab)
     }
 
     g_clear_object(&tab->search_ctx);
+    if (tab->file_monitor) {
+        g_file_monitor_cancel(tab->file_monitor);
+        g_clear_object(&tab->file_monitor);
+    }
     g_free(tab->filepath);
     g_free(tab);
     gtk_notebook_remove_page(GTK_NOTEBOOK(app->notebook), page);
@@ -238,7 +251,6 @@ void close_current_tab(EdApp *app)
 
 typedef struct {
     EdApp *app;
-    int tab_index;
     GtkWidget *page_widget; /* to find tab by widget if index shifts */
     gboolean large_file;    /* skip syntax highlighting */
 } AsyncLoadCtx;
@@ -283,7 +295,204 @@ static void finish_load_into_tab(EdApp *app, GtkWidget *page_w,
     g_signal_handlers_unblock_by_func(tab->buffer, on_buffer_changed, tab);
     g_free(contents);
 
+    /* set up file monitor for local files */
+    if (!app->ssh_connected && tab->filepath)
+        setup_file_monitor(app, tab);
+
     update_statusbar(app);
+}
+
+/* ── File monitoring (auto-reload on external change) ──────────────── */
+
+static void on_file_changed(GFileMonitor *monitor G_GNUC_UNUSED,
+                             GFile *file G_GNUC_UNUSED,
+                             GFile *other G_GNUC_UNUSED,
+                             GFileMonitorEvent event, gpointer data)
+{
+    TabInfo *tab = data;
+    if (event != G_FILE_MONITOR_EVENT_CHANGED &&
+        event != G_FILE_MONITOR_EVENT_CREATED)
+        return;
+    if (tab->modified) return; /* don't overwrite unsaved changes */
+
+    /* find the app from tab — walk up widget hierarchy to get window */
+    GtkWidget *win = GTK_WIDGET(gtk_widget_get_root(tab->page_widget));
+    EdApp *app = g_object_get_data(G_OBJECT(win), "ed-app");
+    if (!app) return;
+
+    /* reload the file */
+    GFile *gfile = g_file_new_for_path(tab->filepath);
+    AsyncLoadCtx *ctx = g_new0(AsyncLoadCtx, 1);
+    ctx->app = app;
+    ctx->page_widget = tab->page_widget;
+    ctx->large_file = FALSE;
+    g_file_load_contents_async(gfile, NULL, on_local_file_read_finish, ctx);
+    g_object_unref(gfile);
+}
+
+void setup_file_monitor(EdApp *app G_GNUC_UNUSED, TabInfo *tab)
+{
+    if (tab->file_monitor) {
+        g_file_monitor_cancel(tab->file_monitor);
+        g_clear_object(&tab->file_monitor);
+    }
+    if (!tab->filepath) return;
+
+    GFile *gfile = g_file_new_for_path(tab->filepath);
+    tab->file_monitor = g_file_monitor_file(gfile, G_FILE_MONITOR_NONE,
+                                             NULL, NULL);
+    g_object_unref(gfile);
+    if (tab->file_monitor)
+        g_signal_connect(tab->file_monitor, "changed",
+                         G_CALLBACK(on_file_changed), tab);
+}
+
+void reload_tab_if_changed(EdApp *app, TabInfo *tab)
+{
+    if (!tab || !tab->filepath || tab->modified) return;
+
+    if (app->ssh_connected) {
+        char *q = g_shell_quote(tab->filepath);
+        char *cmd = g_strdup_printf("cat %s", q);
+        g_free(q);
+        AsyncRemoteCtx *ctx = g_new0(AsyncRemoteCtx, 1);
+        ctx->app = app;
+        ctx->page_widget = tab->page_widget;
+        ctx->filepath = g_strdup(tab->filepath);
+        ssh_run_async(app, cmd, on_remote_file_read_finish, ctx);
+        g_free(cmd);
+    }
+    /* local files are handled by GFileMonitor — no reload needed here */
+}
+
+/* ── SSH file change polling ────────────────────────────────────────── */
+
+/* Context for batched stat polling — tracks which tabs were checked */
+typedef struct {
+    EdApp *app;
+    GPtrArray *tabs_snapshot;  /* array of page_widget pointers */
+    gint64 *old_mtimes;        /* parallel array of old mtimes */
+    guint count;
+} SshBatchStatCtx;
+
+static void on_ssh_batch_stat_finish(GObject *source G_GNUC_UNUSED,
+                                      GAsyncResult *result, gpointer data)
+{
+    SshBatchStatCtx *ctx = data;
+    GError *err = NULL;
+    char *output = ssh_run_async_finish(result, &err);
+
+    if (!output) {
+        g_clear_error(&err);
+        goto cleanup;
+    }
+
+    /* parse output — one mtime per line, matching order of tabs_snapshot */
+    char **lines = g_strsplit(g_strstrip(output), "\n", -1);
+    g_free(output);
+
+    for (guint i = 0; i < ctx->count && lines[i]; i++) {
+        gint64 new_mtime = g_ascii_strtoll(lines[i], NULL, 10);
+        if (new_mtime <= 0) continue;
+
+        GtkWidget *pw = g_ptr_array_index(ctx->tabs_snapshot, i);
+
+        /* find the tab (it may have been closed) */
+        TabInfo *tab = NULL;
+        for (guint j = 0; j < ctx->app->tabs->len; j++) {
+            TabInfo *t = g_ptr_array_index(ctx->app->tabs, j);
+            if (t->page_widget == pw) { tab = t; break; }
+        }
+        if (!tab) continue;
+
+        if (ctx->old_mtimes[i] > 0 && new_mtime != ctx->old_mtimes[i]
+            && !tab->modified) {
+            tab->remote_mtime = new_mtime;
+            reload_tab_if_changed(ctx->app, tab);
+        } else {
+            tab->remote_mtime = new_mtime;
+        }
+    }
+
+    g_strfreev(lines);
+
+cleanup:
+    g_ptr_array_unref(ctx->tabs_snapshot);
+    g_free(ctx->old_mtimes);
+    g_free(ctx);
+}
+
+static gboolean on_ssh_poll_tick(gpointer data)
+{
+    EdApp *app = data;
+    if (!app->ssh_connected) {
+        app->ssh_poll_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+
+    /* collect all SSH tabs with filepaths */
+    GPtrArray *tabs_pw = g_ptr_array_new();
+    GString *cmd = g_string_new("");
+    guint count = 0;
+
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        if (!t->filepath || t->modified) continue;
+
+        char *q = g_shell_quote(t->filepath);
+        if (count > 0)
+            g_string_append(cmd, "; ");
+        g_string_append_printf(cmd, "stat -c %%Y %s 2>/dev/null || echo 0", q);
+        g_free(q);
+
+        g_ptr_array_add(tabs_pw, t->page_widget);
+        count++;
+    }
+
+    if (count == 0) {
+        g_ptr_array_unref(tabs_pw);
+        g_string_free(cmd, TRUE);
+        return G_SOURCE_CONTINUE;
+    }
+
+    /* save old mtimes */
+    gint64 *old_mtimes = g_new0(gint64, count);
+    for (guint i = 0; i < count; i++) {
+        GtkWidget *pw = g_ptr_array_index(tabs_pw, i);
+        for (guint j = 0; j < app->tabs->len; j++) {
+            TabInfo *t = g_ptr_array_index(app->tabs, j);
+            if (t->page_widget == pw) {
+                old_mtimes[i] = t->remote_mtime;
+                break;
+            }
+        }
+    }
+
+    SshBatchStatCtx *ctx = g_new0(SshBatchStatCtx, 1);
+    ctx->app = app;
+    ctx->tabs_snapshot = tabs_pw;
+    ctx->old_mtimes = old_mtimes;
+    ctx->count = count;
+
+    char *cmd_str = g_string_free(cmd, FALSE);
+    ssh_run_async(app, cmd_str, on_ssh_batch_stat_finish, ctx);
+    g_free(cmd_str);
+
+    return G_SOURCE_CONTINUE;
+}
+
+void start_ssh_file_polling(EdApp *app)
+{
+    if (app->ssh_poll_id) return;
+    app->ssh_poll_id = g_timeout_add(2000, on_ssh_poll_tick, app);
+}
+
+void stop_ssh_file_polling(EdApp *app)
+{
+    if (app->ssh_poll_id) {
+        g_source_remove(app->ssh_poll_id);
+        app->ssh_poll_id = 0;
+    }
 }
 
 /* ── Async local file I/O ──────────────────────────────────────────── */
@@ -324,14 +533,12 @@ void open_file_in_tab(EdApp *app, const char *filepath)
 
     /* file size guard */
     struct stat st;
-    if (stat(filepath, &st) == 0) {
-        if (st.st_size > FILE_SIZE_MAX) {
-            g_warning("File too large (%ld bytes): %s", (long)st.st_size, filepath);
-            return;
-        }
+    gboolean have_stat = (stat(filepath, &st) == 0);
+    if (have_stat && st.st_size > FILE_SIZE_MAX) {
+        g_warning("File too large (%ld bytes): %s", (long)st.st_size, filepath);
+        return;
     }
-
-    gboolean large_file = (stat(filepath, &st) == 0 && st.st_size > FILE_SIZE_WARN);
+    gboolean large_file = (have_stat && st.st_size > FILE_SIZE_WARN);
 
     /* create tab immediately with "Loading..." placeholder */
     int idx = add_new_tab(app, filepath);
@@ -352,11 +559,33 @@ void open_file_in_tab(EdApp *app, const char *filepath)
 
 /* ── Async remote file I/O ─────────────────────────────────────────── */
 
-typedef struct {
-    EdApp *app;
-    GtkWidget *page_widget;
-    char *filepath;
-} AsyncRemoteCtx;
+/* Async callback for mtime fetch after remote file load */
+static void on_remote_mtime_finish(GObject *source G_GNUC_UNUSED,
+                                    GAsyncResult *result, gpointer data)
+{
+    AsyncRemoteCtx *ctx = data;
+    GError *err = NULL;
+    char *output = ssh_run_async_finish(result, &err);
+
+    if (output) {
+        gint64 mt = g_ascii_strtoll(g_strstrip(output), NULL, 10);
+        if (mt > 0) {
+            for (guint i = 0; i < ctx->app->tabs->len; i++) {
+                TabInfo *t = g_ptr_array_index(ctx->app->tabs, i);
+                if (t->page_widget == ctx->page_widget) {
+                    t->remote_mtime = mt;
+                    break;
+                }
+            }
+        }
+        g_free(output);
+    } else {
+        g_clear_error(&err);
+    }
+
+    g_free(ctx->filepath);
+    g_free(ctx);
+}
 
 static void on_remote_file_read_finish(GObject *source G_GNUC_UNUSED,
                                        GAsyncResult *result,
@@ -376,8 +605,21 @@ static void on_remote_file_read_finish(GObject *source G_GNUC_UNUSED,
     }
 
     finish_load_into_tab(ctx->app, ctx->page_widget, contents, strlen(contents), FALSE);
-    g_free(ctx->filepath);
-    g_free(ctx);
+
+    /* fetch mtime asynchronously (no UI blocking) */
+    if (ctx->filepath) {
+        char *q = g_shell_quote(ctx->filepath);
+        char *stat_cmd = g_strdup_printf("stat -c %%Y %s 2>/dev/null", q);
+        g_free(q);
+
+        /* reuse ctx for mtime callback — it still has app, page_widget, filepath */
+        ssh_run_async(ctx->app, stat_cmd, on_remote_mtime_finish, ctx);
+        g_free(stat_cmd);
+        /* ctx freed in on_remote_mtime_finish */
+    } else {
+        g_free(ctx->filepath);
+        g_free(ctx);
+    }
 }
 
 void open_remote_file_in_tab(EdApp *app, const char *filepath)

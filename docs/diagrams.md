@@ -167,6 +167,50 @@ graph TD
     Multiplex --> Terminal["SSH terminal session"]
 ```
 
+## File Change Detection
+
+```mermaid
+graph TD
+    subgraph "Local Files — GFileMonitor"
+        Open["open_file_in_tab()"]
+        Monitor["setup_file_monitor()<br/>GFileMonitor per tab"]
+        Event["on_file_changed()"]
+        LReload["finish_load_into_tab()"]
+
+        Open --> Monitor
+        Monitor -->|"CHANGED / CREATED"| Event
+        Event -->|"!modified"| LReload
+        Event -->|"modified"| Skip["Skip (unsaved changes)"]
+    end
+
+    subgraph "SSH Files — Batched Polling"
+        Connect["SSH Connected"]
+        Timer["g_timeout_add(2000)<br/>on_ssh_poll_tick()"]
+        Collect["Collect all open tabs<br/>with filepaths"]
+        Batch["Single SSH call:<br/>stat -c %Y file1; stat -c %Y file2; ..."]
+        Parse["on_ssh_batch_stat_finish()<br/>parse mtime per line"]
+        Check{"mtime != old_mtime<br/>& !modified?"}
+        SReload["reload_tab_if_changed()<br/>ssh_run_async(cat file)"]
+
+        Connect --> Timer --> Collect --> Batch --> Parse --> Check
+        Check -->|Yes| SReload
+        Check -->|No| Timer
+    end
+```
+
+## SSH Command Pipeline
+
+```mermaid
+graph LR
+    subgraph "Before (string round-trip)"
+        B1["ssh_build_cmd()<br/>→ string"] --> B2["g_shell_parse_argv()<br/>→ argv"] --> B3["g_spawn"]
+    end
+
+    subgraph "After (direct argv)"
+        A1["ssh_build_argv()<br/>→ argv"] --> A2["g_spawn_sync /<br/>g_subprocess_launcher_spawnv"]
+    end
+```
+
 ## Drag & Drop Flows
 
 ```mermaid
@@ -185,7 +229,7 @@ graph LR
     end
     ExtFiles --> DropTree --> Copy
 
-    Move --> Refresh["refresh_file_browser()"]
+    Move --> Refresh["refresh_dir_by_path()<br/>(targeted refresh)"]
     Copy --> Refresh
 ```
 

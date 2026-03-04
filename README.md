@@ -27,15 +27,16 @@ A lightweight GTK4 IDE with SSH remote editing.
 - **Find & Replace** — Ctrl+F/Ctrl+H with match count, yellow highlights, scrollbar match marks, prev/next navigation
 - **Save As** — Ctrl+Shift+S, auto-triggered for untitled tabs
 - **Unsaved changes guard** — Save/Discard/Cancel on tab close; Save All/Discard All/Cancel on window close
-- **File browser** — tree view with lazy loading, inotify auto-refresh, single-click navigation
+- **File browser** — tree view with lazy loading, inotify auto-refresh, single-click navigation, targeted directory refresh
+- **Auto-reload** — local files monitored via GFileMonitor; SSH files polled every 2s (batched stat for all tabs)
 - **File browser CRUD** — right-click context menu: New File, New Folder, Rename, Delete
 - **Drag & drop** — drag files/folders within browser to move; drop from external file manager to copy
 - **Tabbed terminals** — multiple VTE terminals with add/close
-- **SSH remote editing** — browse, open, save files on remote servers; all CRUD and drag & drop work over SSH
+- **SSH remote editing** — browse, open, save files on remote servers; all CRUD and drag & drop work over SSH; batched mtime polling auto-reloads changed files
 - **Settings dialog** — system font chooser, line height, line numbers, style scheme
 - **Status bar** — current language and cursor position
 - **Light theme** — clean white/gray UI
-- **Security** — no `system()` calls, all paths shell-quoted, secure temp files via `mkstemp`
+- **Security** — no `system()` calls, argv-based SSH commands, all paths shell-quoted, secure temp files via `mkstemp`
 
 ## Dependencies
 

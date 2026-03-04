@@ -67,10 +67,10 @@ graph TD
 src/
 ├── ed.h             Shared header (EdApp, TabInfo, EdFileItem, EdIndenter, forward declarations)
 ├── ui.c             CSS, menubar, key bindings, settings dialog, search bar UI, status bar, activate, main
-├── editor.c         Tab management, file I/O, GtkSourceView, search/replace logic, Save As, unsaved changes dialog
+├── editor.c         Tab management, file I/O, GtkSourceView, search/replace, Save As, unsaved changes, file monitoring, SSH polling
 ├── file_browser.c   EdFileItem GObject, GtkTreeListModel, populate local/remote, inotify, CRUD, drag & drop
 ├── terminal.c       Tabbed VTE terminals, spawn shell, child-exited handler, apply_terminal_font
-├── ssh.c            SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, async SSH
+├── ssh.c            SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, argv-based async SSH
 └── indenter.c       EdIndenter GtkSourceIndenter — smart auto-indent (braces, continuation)
 ```
 
@@ -214,6 +214,28 @@ sequenceDiagram
     FS->>SSH: ssh_run("touch/mkdir/mv/rm path")
 ```
 
+## File Change Detection
+
+```mermaid
+graph TD
+    subgraph "Local Files"
+        GFM["GFileMonitor<br/>(per tab)"]
+        Changed["on_file_changed()"]
+        GFM -->|CHANGED/CREATED| Changed
+        Changed -->|"!modified"| Reload["Async reload<br/>g_file_load_contents_async()"]
+    end
+
+    subgraph "SSH Files"
+        Poll["g_timeout_add(2000)<br/>on_ssh_poll_tick()"]
+        Batch["Batched stat -c %Y<br/>(all open tabs, 1 SSH call)"]
+        Compare{"mtime changed?"}
+        SshReload["reload_tab_if_changed()<br/>ssh_run_async(cat)"]
+        Poll --> Batch --> Compare
+        Compare -->|Yes| SshReload
+        Compare -->|No| Poll
+    end
+```
+
 ## Unsaved Changes Guard
 
 ```mermaid
@@ -245,7 +267,11 @@ graph TD
 - **Shell argument safety** — all paths quoted via `g_shell_quote()`
 - **Secure temp files** — askpass via `g_mkstemp()` + `fchmod()`
 - **Lazy directory loading** — children populated on first expand
-- **inotify auto-refresh** — debounced, skipped for SSH
+- **inotify auto-refresh** — debounced for local file browser
+- **GFileMonitor** — per-tab local file monitoring, auto-reloads on external change
+- **SSH file polling** — batched `stat -c %Y` every 2s for all open tabs, auto-reloads on mtime change
+- **Targeted directory refresh** — CRUD/DnD refresh only affected directory, preserves tree expand state
+- **SSH argv optimization** — `ssh_build_argv()` builds argv directly, no string→parse round-trip
 - **Tab identity by page_widget** — GtkOverlay wrapping scrolled window, safe after reordering
 - **Unsaved changes guard** — GtkAlertDialog on tab close and window close
 - **Save As** — GtkFileDialog for untitled or explicit Ctrl+Shift+S

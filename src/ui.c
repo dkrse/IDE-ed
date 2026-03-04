@@ -884,6 +884,7 @@ static void on_action_ssh_disconnect(GSimpleAction *action G_GNUC_UNUSED,
     EdApp *app = data;
     if (!app->ssh_connected) return;
 
+    stop_ssh_file_polling(app);
     ssh_stop_master(app);
     app->ssh_connected = FALSE;
     g_free(app->ssh_host); app->ssh_host = NULL;
@@ -1020,6 +1021,7 @@ static void activate(GtkApplication *gtkapp, gpointer data)
     gtk_application_set_menubar(gtkapp, build_menubar());
 
     app->window = gtk_application_window_new(gtkapp);
+    g_object_set_data(G_OBJECT(app->window), "ed-app", app);
     gtk_application_window_set_show_menubar(
         GTK_APPLICATION_WINDOW(app->window), TRUE);
     gtk_window_set_title(GTK_WINDOW(app->window), "ed");

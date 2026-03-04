@@ -245,3 +245,17 @@ Odporúčania na opravu (priorita)
 - aj aby sa dal folder, subor presunut do ineho foldra, miesta;
 
 - aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md - pouzi marmeid pre opis architektury, funkcnosti aplikacie, a dolezitych veci aplikacie, claude.md, readme.md;
+
+-- ver. 0.7
+
+- ked som pripojeny cez ssh a zmeni sa obsah suboru, tak zmeny sa prejevia az po dalsom prihlaseni, to nie je dobre, zmeny sa maju prejavit hned;
+
+- skoro dobre, len musim zatvorit, a nanovo otvorit subor, aby som videl zmeny;
+
+- dobre, a neda sa bez prepnutia na iny subor a potom spat? aby sa zmeny prejavili okamzite? alebo ako sa to standardne robi?
+
+- dobre, a bez kliknutia na tab a spat, sa to neda? aby sa prejavila okamzite zmena suboru, bez akehokolvek kliku?
+
+- dobre, analyzuj ssh cast a vsetko to spracovanie, aby bolo optimalizovane a rychle, a optimalizovana praca s pamatou;
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md;

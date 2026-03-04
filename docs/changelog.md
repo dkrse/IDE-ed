@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0 — 2026-03-04
+
+### Added
+- **Auto-reload on external change (local)** — `GFileMonitor` per tab detects filesystem changes and reloads file content automatically (skipped if tab has unsaved changes)
+- **Auto-reload on external change (SSH)** — batched `stat -c %Y` polling every 2 seconds checks mtime of all open SSH tabs in a single SSH call; reloads content when mtime changes
+- **Targeted directory refresh** — CRUD and drag & drop operations now refresh only the affected directory's children, preserving tree expand state of other directories
+
+### Changed
+- **SSH argv optimization** — `ssh_run` and `ssh_run_async` now build argv arrays directly via `ssh_build_argv()` instead of building a command string and re-parsing it with `g_shell_parse_argv()`; eliminates unnecessary string allocation and parsing overhead
+- **Async mtime fetch** — remote file mtime after load is now fetched asynchronously (was blocking UI with synchronous `ssh_run()`)
+- **Removed redundant tab-switch reload** — SSH file reload on `switch-page` removed; polling handles change detection automatically
+- **Double stat() eliminated** — `open_file_in_tab()` now calls `stat()` once for both size guard and large-file check
+- **Removed unused `tab_index`** from `AsyncLoadCtx` struct
+
 ## 0.6.0 — 2026-03-04
 
 ### Added

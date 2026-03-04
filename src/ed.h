@@ -40,6 +40,8 @@ typedef struct {
     GtkSourceSearchContext *search_ctx;
     GtkWidget *match_overlay;   /* GtkDrawingArea for scrollbar match marks */
     GtkWidget *page_widget;     /* overlay wrapping scrolled, used as notebook page */
+    GFileMonitor *file_monitor; /* local file change monitor */
+    gint64 remote_mtime;        /* last known mtime for SSH files (epoch seconds) */
 } TabInfo;
 
 typedef struct {
@@ -67,6 +69,7 @@ typedef struct {
     int inotify_wd;                  /* inotify watch descriptor */
     guint inotify_source_id;         /* GLib IO watch source */
     guint dir_debounce_id;           /* debounce timer */
+    guint ssh_poll_id;               /* SSH file change polling timer */
 
     /* editor notebook */
     GtkWidget *notebook;
@@ -148,6 +151,10 @@ void        apply_style_scheme(EdApp *app);
 void        update_statusbar(EdApp *app);
 void        open_file_dialog(EdApp *app);
 void        ensure_search_context(EdApp *app, TabInfo *tab);
+void        reload_tab_if_changed(EdApp *app, TabInfo *tab);
+void        setup_file_monitor(EdApp *app, TabInfo *tab);
+void        start_ssh_file_polling(EdApp *app);
+void        stop_ssh_file_polling(EdApp *app);
 void        show_search_bar(EdApp *app);
 void        show_replace_bar(EdApp *app);
 void        hide_search_bar(EdApp *app);

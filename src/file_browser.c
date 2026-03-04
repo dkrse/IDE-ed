@@ -294,6 +294,7 @@ static void on_file_tree_click(GtkGestureClick *gesture G_GNUC_UNUSED,
 }
 
 static char *get_parent_dir(const char *path);
+static void refresh_dir_by_path(EdApp *app, const char *dir_path);
 
 /* ── Internal drag & drop helpers ───────────────────────────────────── */
 
@@ -382,8 +383,11 @@ static gboolean on_row_drop(GtkDropTarget *target G_GNUC_UNUSED,
         g_free(src_parent);
         if (same) return FALSE;
 
+        char *src_dir = get_parent_dir(src_path);
         do_move_file(app, src_path, dest_item->path);
-        refresh_file_browser(app);
+        refresh_dir_by_path(app, src_dir);
+        refresh_dir_by_path(app, dest_item->path);
+        g_free(src_dir);
         return TRUE;
     }
 
@@ -601,6 +605,64 @@ static void on_refresh_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     refresh_file_browser((EdApp *)data);
 }
 
+/* ── Targeted directory refresh (preserves tree expand state) ──────── */
+
+/* Refresh a single directory's contents in-place.
+   Searches the visible (expanded) tree for a directory matching dir_path,
+   then repopulates its children store. Falls back to full refresh. */
+static void refresh_dir_by_path(EdApp *app, const char *dir_path)
+{
+    /* Check if this is the root directory */
+    gboolean is_root = FALSE;
+    if (app->ssh_connected) {
+        if (g_strcmp0(dir_path, "~") == 0)
+            is_root = TRUE;
+    } else {
+        char *cwd = g_get_current_dir();
+        if (g_strcmp0(dir_path, cwd) == 0)
+            is_root = TRUE;
+        g_free(cwd);
+    }
+
+    if (is_root) {
+        g_list_store_remove_all(app->file_store);
+        if (app->ssh_connected)
+            populate_file_store_remote(app, "~", app->file_store);
+        else {
+            char *cwd = g_get_current_dir();
+            populate_file_store(app, cwd, app->file_store);
+            g_free(cwd);
+        }
+        return;
+    }
+
+    /* Search the flat tree model for the directory item */
+    guint n = g_list_model_get_n_items(G_LIST_MODEL(app->tree_model));
+    for (guint i = 0; i < n; i++) {
+        GtkTreeListRow *row = g_list_model_get_item(
+            G_LIST_MODEL(app->tree_model), i);
+        EdFileItem *item = gtk_tree_list_row_get_item(row);
+        gboolean match = (item && item->is_dir && item->path &&
+                          strcmp(item->path, dir_path) == 0 &&
+                          item->children && item->loaded);
+        g_object_unref(row);
+        if (match) {
+            /* item is still alive (held by the GListStore) */
+            g_list_store_remove_all(item->children);
+            if (app->ssh_connected)
+                populate_file_store_remote(app, dir_path, item->children);
+            else
+                populate_file_store(app, dir_path, item->children);
+            g_object_unref(item);
+            return;
+        }
+        g_object_unref(item);
+    }
+
+    /* Fallback: full refresh */
+    refresh_file_browser(app);
+}
+
 /* ── File/Folder CRUD ──────────────────────────────────────────────── */
 
 /* Helper: get parent directory of a path */
@@ -744,7 +806,14 @@ static void on_name_dialog_ok(GtkButton *btn G_GNUC_UNUSED, gpointer data)
             do_local_create(ctx, name);
     }
 
-    refresh_file_browser(ctx->app);
+    /* Refresh only the affected directory */
+    if (ctx->is_rename) {
+        char *dir = get_parent_dir(ctx->target_path);
+        refresh_dir_by_path(ctx->app, dir);
+        g_free(dir);
+    } else {
+        refresh_dir_by_path(ctx->app, ctx->parent_dir);
+    }
     gtk_window_destroy(GTK_WINDOW(ctx->dialog));
     name_dialog_free(ctx);
 }
@@ -880,7 +949,11 @@ static void on_delete_response(GObject *source, GAsyncResult *result,
         }
     }
 
-    refresh_file_browser(ctx->app);
+    {
+        char *dir = get_parent_dir(ctx->path);
+        refresh_dir_by_path(ctx->app, dir);
+        g_free(dir);
+    }
 
 out:
     g_free(ctx->path);
@@ -1145,7 +1218,7 @@ static gboolean on_file_drop(GtkDropTarget *target G_GNUC_UNUSED,
         }
     }
 
-    refresh_file_browser(app);
+    refresh_dir_by_path(app, target_dir);
     g_free(target_dir);
     return TRUE;
 }

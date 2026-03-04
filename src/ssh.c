@@ -4,6 +4,30 @@
 
 /* ── SSH helpers ───────────────────────────────────────────────────── */
 
+/* Build argv array for ssh command — caller must g_strfreev() the result.
+   The ctl_opt and userhost strings are embedded in the array. */
+static char **ssh_build_argv(EdApp *app, const char *remote_cmd)
+{
+    char *ctl_opt = g_strdup_printf("ControlPath=%s", app->ssh_ctl_path);
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", app->ssh_port);
+    char *userhost = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
+
+    /* ssh -o ControlPath=... -p PORT user@host -- remote_cmd */
+    char **argv = g_new0(char *, 9);
+    argv[0] = g_strdup("ssh");
+    argv[1] = g_strdup("-o");
+    argv[2] = ctl_opt;         /* takes ownership */
+    argv[3] = g_strdup("-p");
+    argv[4] = g_strdup(port_str);
+    argv[5] = userhost;        /* takes ownership */
+    argv[6] = g_strdup("--");
+    argv[7] = g_strdup(remote_cmd);
+    argv[8] = NULL;
+    return argv;
+}
+
+/* Legacy string builder — only used by save_current_tab for stdin pipe */
 char *ssh_build_cmd(EdApp *app, const char *remote_cmd)
 {
     char *q_ctl = g_shell_quote(app->ssh_ctl_path);
@@ -20,20 +44,22 @@ char *ssh_build_cmd(EdApp *app, const char *remote_cmd)
 
 char *ssh_run(EdApp *app, const char *remote_cmd)
 {
-    char *cmd = ssh_build_cmd(app, remote_cmd);
+    char **argv = ssh_build_argv(app, remote_cmd);
     char *out = NULL;
     GError *err = NULL;
     int status = 0;
 
-    if (!g_spawn_command_line_sync(cmd, &out, NULL, &status, &err)) {
+    if (!g_spawn_sync(NULL, argv, NULL,
+                      G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+                      NULL, NULL, &out, NULL, &status, &err)) {
         g_warning("ssh_run failed: %s", err->message);
         g_error_free(err);
-        g_free(cmd);
+        g_strfreev(argv);
         return NULL;
     }
-    g_free(cmd);
+    g_strfreev(argv);
 
-    if (status != 0) {
+    if (!g_spawn_check_wait_status(status, NULL)) {
         g_free(out);
         return NULL;
     }
@@ -66,21 +92,8 @@ static void on_ssh_async_finish(GObject *source, GAsyncResult *result,
 void ssh_run_async(EdApp *app, const char *remote_cmd,
                    GAsyncReadyCallback callback, gpointer user_data)
 {
-    char *cmd = ssh_build_cmd(app, remote_cmd);
+    char **argv = ssh_build_argv(app, remote_cmd);
     GError *err = NULL;
-
-    /* Parse command string into argv so that && and pipes are passed
-       through to ssh (and thus to the remote shell), not interpreted
-       by a local shell. */
-    char **argv = NULL;
-    if (!g_shell_parse_argv(cmd, NULL, &argv, &err)) {
-        g_free(cmd);
-        GTask *task = g_task_new(NULL, NULL, callback, user_data);
-        g_task_return_error(task, err);
-        g_object_unref(task);
-        return;
-    }
-    g_free(cmd);
 
     GSubprocessLauncher *launcher = g_subprocess_launcher_new(
         G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
@@ -228,6 +241,7 @@ static gboolean poll_ssh_master_then_connect(gpointer data)
         cleanup_askpass(app);
         refresh_file_browser(app);
         spawn_ssh_session(app);
+        start_ssh_file_polling(app);
         g_free(ctx);
         return G_SOURCE_REMOVE;
     }
