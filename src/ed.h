@@ -37,6 +37,9 @@ typedef struct {
     GtkWidget *label_box; /* box containing icon + label */
     GtkWidget *label;
     gboolean modified;
+    GtkSourceSearchContext *search_ctx;
+    GtkWidget *match_overlay;   /* GtkDrawingArea for scrollbar match marks */
+    GtkWidget *page_widget;     /* overlay wrapping scrolled, used as notebook page */
 } TabInfo;
 
 typedef struct {
@@ -57,6 +60,9 @@ typedef struct {
     GListStore *file_store;     /* root-level items */
     GtkTreeListModel *tree_model;
     GtkWidget *file_header_label;
+    GtkWidget *file_context_menu;        /* right-click popover */
+    EdFileItem *context_item;            /* item right-clicked (ref held) */
+    char *context_parent_dir;            /* parent dir for "new" ops */
     int inotify_fd;                  /* inotify file descriptor */
     int inotify_wd;                  /* inotify watch descriptor */
     guint inotify_source_id;         /* GLib IO watch source */
@@ -64,6 +70,13 @@ typedef struct {
 
     /* editor notebook */
     GtkWidget *notebook;
+    GtkWidget *search_revealer;
+    GtkWidget *search_entry;
+    GtkWidget *search_count_label;
+    GtkWidget *replace_entry;
+    GtkWidget *replace_row;              /* box containing replace widgets */
+    GtkWidget *editor_overlay;           /* GtkOverlay wrapping notebook */
+    GtkSourceSearchSettings *search_settings;
 
     /* status bar */
     GtkWidget *statusbar;
@@ -127,10 +140,21 @@ void        close_current_tab(EdApp *app);
 void        open_file_in_tab(EdApp *app, const char *filepath);
 void        open_remote_file_in_tab(EdApp *app, const char *filepath);
 void        save_current_tab(EdApp *app);
+void        save_as_current_tab(EdApp *app);
+void        close_tab_with_confirm(EdApp *app, TabInfo *tab);
+void        close_tab_immediate(EdApp *app, TabInfo *tab);
 void        apply_editor_settings(EdApp *app);
 void        apply_style_scheme(EdApp *app);
 void        update_statusbar(EdApp *app);
 void        open_file_dialog(EdApp *app);
+void        ensure_search_context(EdApp *app, TabInfo *tab);
+void        show_search_bar(EdApp *app);
+void        show_replace_bar(EdApp *app);
+void        hide_search_bar(EdApp *app);
+void        search_next(EdApp *app);
+void        search_prev(EdApp *app);
+void        search_replace_one(EdApp *app);
+void        search_replace_all(EdApp *app);
 
 /* ── file_browser.c ────────────────────────────────────────────────── */
 

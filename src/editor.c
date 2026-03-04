@@ -3,6 +3,11 @@
 #define FILE_SIZE_WARN  (10 * 1024 * 1024)   /* 10 MB — disable highlighting */
 #define FILE_SIZE_MAX   (50 * 1024 * 1024)   /* 50 MB — refuse to open */
 
+static void draw_match_marks(GtkDrawingArea *area, cairo_t *cr,
+                              int width, int height, gpointer data);
+static void on_occurrences_changed(GtkSourceSearchContext *ctx,
+                                    GParamSpec *pspec, gpointer data);
+
 /* ── Helpers ───────────────────────────────────────────────────────── */
 
 TabInfo *get_tab(EdApp *app, int index)
@@ -15,7 +20,14 @@ TabInfo *get_tab(EdApp *app, int index)
 TabInfo *get_current_tab(EdApp *app)
 {
     int page = gtk_notebook_get_current_page(GTK_NOTEBOOK(app->notebook));
-    return get_tab(app, page);
+    if (page < 0) return NULL;
+    GtkWidget *page_w = gtk_notebook_get_nth_page(GTK_NOTEBOOK(app->notebook), page);
+    if (!page_w) return NULL;
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        if (t->page_widget == page_w) return t;
+    }
+    return NULL;
 }
 
 void update_tab_label(TabInfo *tab)
@@ -40,24 +52,98 @@ void on_buffer_changed(GtkTextBuffer *buffer G_GNUC_UNUSED, gpointer data)
 
 /* ── Tab management ────────────────────────────────────────────────── */
 
-static void on_tab_close_clicked(GtkButton *btn, gpointer data G_GNUC_UNUSED)
-{
-    EdApp *app = g_object_get_data(G_OBJECT(btn), "ed-app");
-    GtkWidget *scrolled = g_object_get_data(G_OBJECT(btn), "ed-scrolled");
+/* ── Close tab (unconditional) ──────────────────────────────────────── */
 
-    int page = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), scrolled);
+void close_tab_immediate(EdApp *app, TabInfo *tab)
+{
+    int page = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), tab->page_widget);
     if (page < 0) return;
 
-    TabInfo *tab = get_tab(app, page);
-    if (!tab) return;
+    guint tab_idx = 0;
+    for (guint i = 0; i < app->tabs->len; i++) {
+        if (g_ptr_array_index(app->tabs, i) == tab) { tab_idx = i; break; }
+    }
 
+    g_clear_object(&tab->search_ctx);
     g_free(tab->filepath);
     g_free(tab);
     gtk_notebook_remove_page(GTK_NOTEBOOK(app->notebook), page);
-    g_ptr_array_remove_index(app->tabs, page);
+    g_ptr_array_remove_index(app->tabs, tab_idx);
 
     if (app->tabs->len == 0)
         add_new_tab(app, NULL);
+}
+
+/* ── Unsaved changes dialog ────────────────────────────────────────── */
+
+static void on_close_confirm_response(GObject *source, GAsyncResult *result,
+                                       gpointer data)
+{
+    GtkAlertDialog *dlg = GTK_ALERT_DIALOG(source);
+    EdApp *app = g_object_get_data(G_OBJECT(dlg), "ed-app");
+    TabInfo *tab = data;
+
+    int choice = gtk_alert_dialog_choose_finish(dlg, result, NULL);
+    /* 0=Save, 1=Discard, 2=Cancel (or -1 on dismiss) */
+    if (choice == 0) {
+        /* switch to this tab for save */
+        int pg = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), tab->page_widget);
+        if (pg >= 0) gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), pg);
+        if (!tab->filepath) {
+            save_as_current_tab(app);
+            /* note: if user cancels Save As, tab remains open */
+        } else {
+            save_current_tab(app);
+            close_tab_immediate(app, tab);
+        }
+    } else if (choice == 1) {
+        close_tab_immediate(app, tab);
+    }
+    /* choice == 2 or -1: do nothing (cancel) */
+}
+
+void close_tab_with_confirm(EdApp *app, TabInfo *tab)
+{
+    if (!tab->modified) {
+        close_tab_immediate(app, tab);
+        return;
+    }
+
+    char *name = tab->filepath
+        ? g_path_get_basename(tab->filepath)
+        : g_strdup("untitled");
+    char *msg = g_strdup_printf("Save changes to \"%s\"?", name);
+    g_free(name);
+
+    GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", msg);
+    g_free(msg);
+    gtk_alert_dialog_set_detail(dlg,
+        "Your changes will be lost if you don't save them.");
+    const char *buttons[] = { "Save", "Discard", "Cancel", NULL };
+    gtk_alert_dialog_set_buttons(dlg, buttons);
+    gtk_alert_dialog_set_cancel_button(dlg, 2);
+    gtk_alert_dialog_set_default_button(dlg, 0);
+
+    g_object_set_data(G_OBJECT(dlg), "ed-app", app);
+    gtk_alert_dialog_choose(dlg, GTK_WINDOW(app->window), NULL,
+                             on_close_confirm_response, tab);
+    g_object_unref(dlg);
+}
+
+static void on_tab_close_clicked(GtkButton *btn, gpointer data G_GNUC_UNUSED)
+{
+    EdApp *app = g_object_get_data(G_OBJECT(btn), "ed-app");
+    GtkWidget *page_w = g_object_get_data(G_OBJECT(btn), "ed-page");
+
+    /* find TabInfo by widget pointer */
+    TabInfo *tab = NULL;
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        if (t->page_widget == page_w) { tab = t; break; }
+    }
+    if (!tab) return;
+
+    close_tab_with_confirm(app, tab);
 }
 
 int add_new_tab(EdApp *app, const char *filepath)
@@ -97,6 +183,19 @@ int add_new_tab(EdApp *app, const char *filepath)
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(tab->scrolled),
                                   GTK_WIDGET(tab->view));
 
+    /* wrap scrolled in overlay for match marks */
+    tab->page_widget = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(tab->page_widget), tab->scrolled);
+
+    tab->match_overlay = gtk_drawing_area_new();
+    gtk_widget_set_halign(tab->match_overlay, GTK_ALIGN_END);
+    gtk_widget_set_size_request(tab->match_overlay, 8, -1);
+    gtk_widget_set_can_target(tab->match_overlay, FALSE);
+    gtk_widget_set_visible(tab->match_overlay, FALSE);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(tab->match_overlay),
+                                    draw_match_marks, tab, NULL);
+    gtk_overlay_add_overlay(GTK_OVERLAY(tab->page_widget), tab->match_overlay);
+
     /* tab label with close button */
     char *basename = filepath ? g_path_get_basename(filepath) : g_strdup("untitled");
     tab->label_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
@@ -117,32 +216,22 @@ int add_new_tab(EdApp *app, const char *filepath)
                      G_CALLBACK(on_buffer_changed), tab);
 
     g_object_set_data(G_OBJECT(close_btn), "ed-app", app);
-    g_object_set_data(G_OBJECT(close_btn), "ed-scrolled", tab->scrolled);
+    g_object_set_data(G_OBJECT(close_btn), "ed-page", tab->page_widget);
     g_signal_connect(close_btn, "clicked", G_CALLBACK(on_tab_close_clicked), NULL);
 
     gtk_notebook_append_page(GTK_NOTEBOOK(app->notebook),
-                             tab->scrolled, tab->label_box);
+                             tab->page_widget, tab->label_box);
     gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(app->notebook),
-                                     tab->scrolled, TRUE);
+                                     tab->page_widget, TRUE);
     gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), index);
     return index;
 }
 
 void close_current_tab(EdApp *app)
 {
-    int page = gtk_notebook_get_current_page(GTK_NOTEBOOK(app->notebook));
-    if (page < 0) return;
-
-    TabInfo *tab = get_tab(app, page);
+    TabInfo *tab = get_current_tab(app);
     if (!tab) return;
-
-    g_free(tab->filepath);
-    g_free(tab);
-    gtk_notebook_remove_page(GTK_NOTEBOOK(app->notebook), page);
-    g_ptr_array_remove_index(app->tabs, page);
-
-    if (app->tabs->len == 0)
-        add_new_tab(app, NULL);
+    close_tab_with_confirm(app, tab);
 }
 
 /* ── Async file load completion ────────────────────────────────────── */
@@ -150,19 +239,19 @@ void close_current_tab(EdApp *app)
 typedef struct {
     EdApp *app;
     int tab_index;
-    GtkWidget *scrolled; /* to find tab by widget if index shifts */
-    gboolean large_file; /* skip syntax highlighting */
+    GtkWidget *page_widget; /* to find tab by widget if index shifts */
+    gboolean large_file;    /* skip syntax highlighting */
 } AsyncLoadCtx;
 
-static void finish_load_into_tab(EdApp *app, GtkWidget *scrolled,
+static void finish_load_into_tab(EdApp *app, GtkWidget *page_w,
                                  char *contents, gsize len,
                                  gboolean large_file)
 {
-    /* find tab by scrolled widget (index may have shifted) */
+    /* find tab by page widget (index may have shifted) */
     TabInfo *tab = NULL;
     for (guint i = 0; i < app->tabs->len; i++) {
         TabInfo *t = g_ptr_array_index(app->tabs, i);
-        if (t->scrolled == scrolled) { tab = t; break; }
+        if (t->page_widget == page_w) { tab = t; break; }
     }
     if (!tab) { g_free(contents); return; }
 
@@ -216,7 +305,7 @@ static void on_local_file_read_finish(GObject *source, GAsyncResult *result,
         return;
     }
 
-    finish_load_into_tab(ctx->app, ctx->scrolled, contents, len, ctx->large_file);
+    finish_load_into_tab(ctx->app, ctx->page_widget, contents, len, ctx->large_file);
     g_free(ctx);
 }
 
@@ -226,7 +315,9 @@ void open_file_in_tab(EdApp *app, const char *filepath)
     for (guint i = 0; i < app->tabs->len; i++) {
         TabInfo *t = g_ptr_array_index(app->tabs, i);
         if (t->filepath && strcmp(t->filepath, filepath) == 0) {
-            gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), i);
+            int page = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), t->page_widget);
+            if (page >= 0)
+                gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), page);
             return;
         }
     }
@@ -251,7 +342,7 @@ void open_file_in_tab(EdApp *app, const char *filepath)
 
     AsyncLoadCtx *ctx = g_new0(AsyncLoadCtx, 1);
     ctx->app = app;
-    ctx->scrolled = tab->scrolled;
+    ctx->page_widget = tab->page_widget;
     ctx->large_file = large_file;
 
     GFile *gfile = g_file_new_for_path(filepath);
@@ -263,7 +354,7 @@ void open_file_in_tab(EdApp *app, const char *filepath)
 
 typedef struct {
     EdApp *app;
-    GtkWidget *scrolled;
+    GtkWidget *page_widget;
     char *filepath;
 } AsyncRemoteCtx;
 
@@ -284,7 +375,7 @@ static void on_remote_file_read_finish(GObject *source G_GNUC_UNUSED,
         return;
     }
 
-    finish_load_into_tab(ctx->app, ctx->scrolled, contents, strlen(contents), FALSE);
+    finish_load_into_tab(ctx->app, ctx->page_widget, contents, strlen(contents), FALSE);
     g_free(ctx->filepath);
     g_free(ctx);
 }
@@ -295,7 +386,9 @@ void open_remote_file_in_tab(EdApp *app, const char *filepath)
     for (guint i = 0; i < app->tabs->len; i++) {
         TabInfo *t = g_ptr_array_index(app->tabs, i);
         if (t->filepath && strcmp(t->filepath, filepath) == 0) {
-            gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), i);
+            int page = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), t->page_widget);
+            if (page >= 0)
+                gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), page);
             return;
         }
     }
@@ -309,10 +402,12 @@ void open_remote_file_in_tab(EdApp *app, const char *filepath)
 
     AsyncRemoteCtx *ctx = g_new0(AsyncRemoteCtx, 1);
     ctx->app = app;
-    ctx->scrolled = tab->scrolled;
+    ctx->page_widget = tab->page_widget;
     ctx->filepath = g_strdup(filepath);
 
-    char *remote_cmd = g_strdup_printf("cat '%s'", filepath);
+    char *q_path = g_shell_quote(filepath);
+    char *remote_cmd = g_strdup_printf("cat %s", q_path);
+    g_free(q_path);
     ssh_run_async(app, remote_cmd, on_remote_file_read_finish, ctx);
     g_free(remote_cmd);
 }
@@ -320,7 +415,7 @@ void open_remote_file_in_tab(EdApp *app, const char *filepath)
 /* ── Save ──────────────────────────────────────────────────────────── */
 
 static void on_remote_save_finish(GObject *source, GAsyncResult *result,
-                                  gpointer data G_GNUC_UNUSED)
+                                  gpointer data)
 {
     GSubprocess *proc = G_SUBPROCESS(source);
     GError *err = NULL;
@@ -328,6 +423,7 @@ static void on_remote_save_finish(GObject *source, GAsyncResult *result,
         g_warning("Remote save failed: %s", err->message);
         g_error_free(err);
     }
+    g_free(data); /* free the text buffer passed as user_data */
 }
 
 void save_current_tab(EdApp *app)
@@ -336,7 +432,7 @@ void save_current_tab(EdApp *app)
     if (!tab) return;
 
     if (!tab->filepath) {
-        g_message("No filepath set");
+        save_as_current_tab(app);
         return;
     }
 
@@ -346,22 +442,37 @@ void save_current_tab(EdApp *app)
                                           &start, &end, FALSE);
 
     if (app->ssh_connected) {
-        /* async save via GSubprocess */
-        char *cmd_str = g_strdup_printf(
-            "ssh -o ControlPath=%s -p %d %s@%s -- sh -c 'cat > '\"'\"'%s'\"'\"''",
-            app->ssh_ctl_path, app->ssh_port, app->ssh_user, app->ssh_host,
-            tab->filepath);
+        /* build remote save command with proper quoting */
+        char *q_path = g_shell_quote(tab->filepath);
+        char *remote_cmd = g_strdup_printf("cat > %s", q_path);
+        g_free(q_path);
+        char *cmd_str = ssh_build_cmd(app, remote_cmd);
+        g_free(remote_cmd);
 
         GError *err = NULL;
-        GSubprocess *proc = g_subprocess_new(
-            G_SUBPROCESS_FLAGS_STDIN_PIPE,
-            &err, "sh", "-c", cmd_str, NULL);
+        char **argv = NULL;
+        if (!g_shell_parse_argv(cmd_str, NULL, &argv, &err)) {
+            g_warning("Cannot parse save command: %s", err->message);
+            g_error_free(err);
+            g_free(cmd_str);
+            g_free(text);
+            return;
+        }
         g_free(cmd_str);
 
+        GSubprocessLauncher *launcher = g_subprocess_launcher_new(
+            G_SUBPROCESS_FLAGS_STDIN_PIPE);
+        GSubprocess *proc = g_subprocess_launcher_spawnv(launcher,
+            (const char * const *)argv, &err);
+        g_object_unref(launcher);
+        g_strfreev(argv);
+
         if (proc) {
+            /* text ownership transferred to async op — freed in callback */
             g_subprocess_communicate_utf8_async(proc, text, NULL,
-                                                 on_remote_save_finish, NULL);
+                                                 on_remote_save_finish, text);
             g_object_unref(proc);
+            text = NULL; /* prevent double-free below */
         } else {
             g_warning("Cannot spawn save process: %s", err->message);
             g_error_free(err);
@@ -479,4 +590,324 @@ void open_file_dialog(EdApp *app)
     gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL,
                          on_file_dialog_open_finish, app);
     g_object_unref(dialog);
+}
+
+/* ── Save As ───────────────────────────────────────────────────────── */
+
+static void on_save_as_finish(GObject *source, GAsyncResult *result,
+                               gpointer data)
+{
+    EdApp *app = data;
+    GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
+    GFile *file = gtk_file_dialog_save_finish(dialog, result, NULL);
+    if (!file) return;
+
+    char *path = g_file_get_path(file);
+    g_object_unref(file);
+    if (!path) return;
+
+    TabInfo *tab = get_current_tab(app);
+    if (!tab) { g_free(path); return; }
+
+    g_free(tab->filepath);
+    tab->filepath = path;
+    update_tab_label(tab);
+
+    /* set language from new filename */
+    GtkSourceLanguageManager *lm = gtk_source_language_manager_get_default();
+    GtkSourceLanguage *lang = gtk_source_language_manager_guess_language(lm, path, NULL);
+    gtk_source_buffer_set_language(tab->buffer, lang);
+    gtk_source_buffer_set_highlight_syntax(tab->buffer, lang != NULL);
+
+    save_current_tab(app);
+    update_statusbar(app);
+}
+
+void save_as_current_tab(EdApp *app)
+{
+    TabInfo *tab = get_current_tab(app);
+    if (!tab) return;
+
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Save As");
+
+    if (tab->filepath) {
+        GFile *gf = g_file_new_for_path(tab->filepath);
+        gtk_file_dialog_set_initial_file(dialog, gf);
+        g_object_unref(gf);
+    }
+
+    gtk_file_dialog_save(dialog, GTK_WINDOW(app->window), NULL,
+                          on_save_as_finish, app);
+    g_object_unref(dialog);
+}
+
+/* ── Search ────────────────────────────────────────────────────────── */
+
+static void update_match_count(EdApp *app);
+static void redraw_match_overlays(EdApp *app);
+
+void ensure_search_context(EdApp *app, TabInfo *tab)
+{
+    if (tab->search_ctx) return;
+    tab->search_ctx = gtk_source_search_context_new(tab->buffer,
+                                                     app->search_settings);
+    gtk_source_search_context_set_highlight(tab->search_ctx, TRUE);
+    g_signal_connect(tab->search_ctx, "notify::occurrences-count",
+                     G_CALLBACK(on_occurrences_changed), app);
+}
+
+static void draw_match_marks(GtkDrawingArea *area G_GNUC_UNUSED,
+                             cairo_t *cr, int width, int height,
+                             gpointer data)
+{
+    TabInfo *tab = data;
+    if (!tab->search_ctx) return;
+
+    int total = gtk_source_search_context_get_occurrences_count(tab->search_ctx);
+    if (total <= 0) return;
+
+    GtkTextBuffer *buf = GTK_TEXT_BUFFER(tab->buffer);
+    GtkTextIter doc_start, doc_end;
+    gtk_text_buffer_get_bounds(buf, &doc_start, &doc_end);
+    int total_lines = gtk_text_buffer_get_line_count(buf);
+    if (total_lines <= 0) return;
+
+    cairo_set_source_rgba(cr, 0.9, 0.8, 0.0, 0.8);
+
+    GtkTextIter match_start = doc_start, match_end;
+    gboolean has_wrapped;
+    while (gtk_source_search_context_forward(tab->search_ctx,
+               &match_start, &match_start, &match_end, &has_wrapped)) {
+        int line = gtk_text_iter_get_line(&match_start);
+        double y = ((double)line / total_lines) * height;
+        cairo_rectangle(cr, 0, y, width, MAX(2.0, height / (double)total_lines));
+        cairo_fill(cr);
+        match_start = match_end;
+        if (has_wrapped) break;
+    }
+}
+
+static void update_match_count(EdApp *app)
+{
+    if (!app->search_count_label) return;
+    TabInfo *tab = get_current_tab(app);
+    if (!tab || !tab->search_ctx) {
+        gtk_label_set_text(GTK_LABEL(app->search_count_label), "");
+        return;
+    }
+
+    int total = gtk_source_search_context_get_occurrences_count(tab->search_ctx);
+    if (total < 0) {
+        gtk_label_set_text(GTK_LABEL(app->search_count_label), "…");
+        return;
+    }
+    if (total == 0) {
+        const char *text = gtk_editable_get_text(GTK_EDITABLE(app->search_entry));
+        if (text && *text)
+            gtk_label_set_text(GTK_LABEL(app->search_count_label), "No results");
+        else
+            gtk_label_set_text(GTK_LABEL(app->search_count_label), "");
+        return;
+    }
+
+    /* find position of cursor within matches */
+    GtkTextIter cursor;
+    gtk_text_buffer_get_iter_at_mark(GTK_TEXT_BUFFER(tab->buffer), &cursor,
+        gtk_text_buffer_get_insert(GTK_TEXT_BUFFER(tab->buffer)));
+    int pos = gtk_source_search_context_get_occurrence_position(
+        tab->search_ctx, &cursor, &cursor);
+
+    char buf[64];
+    if (pos > 0)
+        snprintf(buf, sizeof(buf), "%d of %d", pos, total);
+    else
+        snprintf(buf, sizeof(buf), "%d matches", total);
+    gtk_label_set_text(GTK_LABEL(app->search_count_label), buf);
+}
+
+static void redraw_match_overlays(EdApp *app)
+{
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        if (t->match_overlay && t->search_ctx) {
+            int total = gtk_source_search_context_get_occurrences_count(t->search_ctx);
+            gtk_widget_set_visible(t->match_overlay, total > 0);
+            gtk_widget_queue_draw(t->match_overlay);
+        }
+    }
+}
+
+static void on_occurrences_changed(GtkSourceSearchContext *ctx G_GNUC_UNUSED,
+                                   GParamSpec *pspec G_GNUC_UNUSED,
+                                   gpointer data)
+{
+    EdApp *app = data;
+    update_match_count(app);
+    redraw_match_overlays(app);
+}
+
+
+static void on_forward_finish(GObject *source, GAsyncResult *result,
+                               gpointer data)
+{
+    EdApp *app = data;
+    GtkSourceSearchContext *ctx = GTK_SOURCE_SEARCH_CONTEXT(source);
+    GtkTextIter match_start, match_end;
+    gboolean has_wrapped;
+
+    if (gtk_source_search_context_forward_finish(ctx, result,
+            &match_start, &match_end, &has_wrapped, NULL)) {
+        GtkTextBuffer *buf = GTK_TEXT_BUFFER(gtk_source_search_context_get_buffer(ctx));
+        gtk_text_buffer_select_range(buf, &match_start, &match_end);
+        TabInfo *tab = get_current_tab(app);
+        if (tab)
+            gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(tab->view),
+                                          &match_start, 0.2, FALSE, 0, 0);
+    }
+    update_match_count(app);
+}
+
+static void on_backward_finish(GObject *source, GAsyncResult *result,
+                                gpointer data)
+{
+    EdApp *app = data;
+    GtkSourceSearchContext *ctx = GTK_SOURCE_SEARCH_CONTEXT(source);
+    GtkTextIter match_start, match_end;
+    gboolean has_wrapped;
+
+    if (gtk_source_search_context_backward_finish(ctx, result,
+            &match_start, &match_end, &has_wrapped, NULL)) {
+        GtkTextBuffer *buf = GTK_TEXT_BUFFER(gtk_source_search_context_get_buffer(ctx));
+        gtk_text_buffer_select_range(buf, &match_start, &match_end);
+        TabInfo *tab = get_current_tab(app);
+        if (tab)
+            gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(tab->view),
+                                          &match_start, 0.2, FALSE, 0, 0);
+    }
+    update_match_count(app);
+}
+
+void search_next(EdApp *app)
+{
+    TabInfo *tab = get_current_tab(app);
+    if (!tab) return;
+    ensure_search_context(app, tab);
+
+    GtkTextIter cursor;
+    gtk_text_buffer_get_iter_at_mark(GTK_TEXT_BUFFER(tab->buffer), &cursor,
+        gtk_text_buffer_get_selection_bound(GTK_TEXT_BUFFER(tab->buffer)));
+
+    gtk_source_search_context_forward_async(tab->search_ctx, &cursor,
+                                             NULL, on_forward_finish, app);
+}
+
+void search_prev(EdApp *app)
+{
+    TabInfo *tab = get_current_tab(app);
+    if (!tab) return;
+    ensure_search_context(app, tab);
+
+    GtkTextIter cursor;
+    gtk_text_buffer_get_iter_at_mark(GTK_TEXT_BUFFER(tab->buffer), &cursor,
+        gtk_text_buffer_get_insert(GTK_TEXT_BUFFER(tab->buffer)));
+
+    gtk_source_search_context_backward_async(tab->search_ctx, &cursor,
+                                              NULL, on_backward_finish, app);
+}
+
+
+void show_search_bar(EdApp *app)
+{
+    if (!app->search_revealer) return;
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->search_revealer), TRUE);
+    gtk_widget_grab_focus(app->search_entry);
+
+    /* pre-fill with selected text */
+    TabInfo *tab = get_current_tab(app);
+    if (tab) {
+        GtkTextIter sel_start, sel_end;
+        if (gtk_text_buffer_get_selection_bounds(GTK_TEXT_BUFFER(tab->buffer),
+                                                  &sel_start, &sel_end)) {
+            char *sel = gtk_text_buffer_get_text(GTK_TEXT_BUFFER(tab->buffer),
+                                                  &sel_start, &sel_end, FALSE);
+            if (sel && *sel && !strchr(sel, '\n')) {
+                gtk_editable_set_text(GTK_EDITABLE(app->search_entry), sel);
+                gtk_editable_select_region(GTK_EDITABLE(app->search_entry), 0, -1);
+            }
+            g_free(sel);
+        }
+    }
+}
+
+void show_replace_bar(EdApp *app)
+{
+    show_search_bar(app);
+    if (app->replace_row)
+        gtk_widget_set_visible(app->replace_row, TRUE);
+}
+
+void hide_search_bar(EdApp *app)
+{
+    if (!app->search_revealer) return;
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->search_revealer), FALSE);
+    if (app->replace_row)
+        gtk_widget_set_visible(app->replace_row, FALSE);
+
+    /* clear highlights */
+    gtk_source_search_settings_set_search_text(app->search_settings, NULL);
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        gtk_widget_set_visible(t->match_overlay, FALSE);
+    }
+
+    TabInfo *tab = get_current_tab(app);
+    if (tab)
+        gtk_widget_grab_focus(GTK_WIDGET(tab->view));
+}
+
+void search_replace_one(EdApp *app)
+{
+    TabInfo *tab = get_current_tab(app);
+    if (!tab || !tab->search_ctx) return;
+
+    const char *replace_text = gtk_editable_get_text(
+        GTK_EDITABLE(app->replace_entry));
+    if (!replace_text) replace_text = "";
+
+    /* get current selection — if it matches, replace it */
+    GtkTextIter sel_start, sel_end;
+    if (!gtk_text_buffer_get_selection_bounds(GTK_TEXT_BUFFER(tab->buffer),
+                                              &sel_start, &sel_end)) {
+        search_next(app);
+        return;
+    }
+
+    GError *err = NULL;
+    gtk_source_search_context_replace(tab->search_ctx,
+                                       &sel_start, &sel_end,
+                                       replace_text, -1, &err);
+    if (err) {
+        g_warning("Replace failed: %s", err->message);
+        g_error_free(err);
+    }
+    search_next(app);
+}
+
+void search_replace_all(EdApp *app)
+{
+    TabInfo *tab = get_current_tab(app);
+    if (!tab || !tab->search_ctx) return;
+
+    const char *replace_text = gtk_editable_get_text(
+        GTK_EDITABLE(app->replace_entry));
+    if (!replace_text) replace_text = "";
+
+    GError *err = NULL;
+    gtk_source_search_context_replace_all(tab->search_ctx,
+                                           replace_text, -1, &err);
+    if (err) {
+        g_warning("Replace all failed: %s", err->message);
+        g_error_free(err);
+    }
 }

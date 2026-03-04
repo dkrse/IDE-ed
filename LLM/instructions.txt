@@ -190,3 +190,58 @@ ninja: build stopped: subcommand failed.
 - je to zle, teraz su v ssh vnorene adresare do adresarov;
 
 - aktualizuj mi docs/architecture.md, docs/changelog.md, claude.md, readme.md;
+
+
+-- ver. 0.6
+
+- dokladne analyzuj aplikaciu, jej slabe stranky - mozne chyby pady aplikacie, overflow atd.
+`
+Odporúčania na opravu (priorita)
+
+  1. Nahradiť system() za g_spawn_async s argv poľom (nie shell parsing)
+  2. Escapovať shell argumenty pomocou g_shell_quote() všade kde sa skladajú príkazy
+  3. Opraviť use-after-free v remote save — presunúť g_free(text) do callbacku
+  4. Opraviť tab reorder desync — ukladať TabInfo priamo do widget data (g_object_set_data) namiesto paralelného poľa
+  5. Použiť g_mkstemp() pre askpass súbor
+  6. Opraviť indent výpočet — deliť tab_width
+  7. Pridať timeout na SSH polling
+`
+- aplikuj 1,2,3,4;
+
+- aplikuj 5,6,7;
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, claude.md, readme.md;
+
+- text editor mam mat funkcie - ctrl+a, ctrl+c, ctrl+v, ctrl+f - tu potom treba vyznacit vyskyt vsetkych slov zltou farbou, tiez na vertikalnom scroll;
+
+- ktore veci tam je este potrebne prioritne pridat?
+
+`
+ Kritické (bez toho je editor ťažko použiteľný):
+  1. Find & Replace (Ctrl+H) — máte Find, ale Replace chýba. GtkSourceSearchContext už má replace a replace_all metódy, takže je to jednoduchý rozšírenie search baru
+  2. Upozornenie na neuložené zmeny — pri zatváraní tabu/okna sa neuložené zmeny ticho zahodia. Treba dialog "Save / Discard / Cancel"
+  3. Save As (Ctrl+Shift+S) — save_current_tab zlyhá ak nie je filepath (untitled). Treba GtkFileDialog na výber cesty
+
+  Dôležité (výrazne zlepšia použiteľnosť):
+  4. Go to Line (Ctrl+G) — štandardná funkcia v každom editore
+  5. Undo/Redo v menu — funguje cez GTK natívne (Ctrl+Z/Shift+Ctrl+Z), ale nie je v menu a nie je jasné že to funguje
+  6. Drag & drop súborov — otvoriť súbor potiahnutím do editora
+  7. Kurzorová pozícia v statusbare — riadok:stĺpec vedľa jazyka
+
+  Menej urgentné ale užitočné:
+  8. Tab size prepínanie (2/4 spaces) v statusbare
+  9. Word wrap toggle
+  10. Recent files
+`
+- pridaj nasledujuce veci:
+ 1. Find & Replace (Ctrl+H) — máte Find, ale Replace chýba. GtkSourceSearchContext už má replace a replace_all metódy, takže je to jednoduchý rozšírenie search baru
+ 2. Upozornenie na neuložené zmeny — pri zatváraní tabu/okna sa neuložené zmeny ticho zahodia. Treba dialog "Save / Discard / Cancel"
+ 3. Save As (Ctrl+Shift+S) — save_current_tab zlyhá ak nie je filepath (untitled). Treba GtkFileDialog na výber cesty
+
+- pridaj funkcionalitu (create, rename, remove file, folder) pre file browser;
+
+- pridaj moznost drag and drop do file browser;
+
+- aj aby sa dal folder, subor presunut do ineho foldra, miesta;
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md - pouzi marmeid pre opis architektury, funkcnosti aplikacie, a dolezitych veci aplikacie, claude.md, readme.md;

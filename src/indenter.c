@@ -250,7 +250,13 @@ ed_indenter_indent(GtkSourceIndenter *self G_GNUC_UNUSED,
     if (use_spaces) {
         new_indent = g_strnfill(target, ' ');
     } else {
-        new_indent = g_strnfill(target, '\t');
+        gsize n_tabs = tab_width > 0 ? target / tab_width : 0;
+        gsize remainder = tab_width > 0 ? target % tab_width : 0;
+        char *tabs = g_strnfill(n_tabs, '\t');
+        char *spaces = g_strnfill(remainder, ' ');
+        new_indent = g_strconcat(tabs, spaces, NULL);
+        g_free(tabs);
+        g_free(spaces);
     }
 
     gtk_text_buffer_insert(buf, iter, new_indent, -1);

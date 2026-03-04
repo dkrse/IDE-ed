@@ -79,8 +79,10 @@ void populate_file_store(EdApp *app G_GNUC_UNUSED, const char *dirpath,
 void populate_file_store_remote(EdApp *app, const char *dirpath,
                                 GListStore *store)
 {
+    char *q_dir = g_shell_quote(dirpath);
     char *remote_cmd = g_strdup_printf(
-        "cd %s && pwd && echo '---' && ls -1pA", dirpath);
+        "cd %s && pwd && echo '---' && ls -1pA", q_dir);
+    g_free(q_dir);
     char *output = ssh_run(app, remote_cmd);
     g_free(remote_cmd);
     if (!output) return;
@@ -223,8 +225,10 @@ static GListModel *create_children_model(gpointer item_ptr, gpointer data)
             ctx->app = app;
             ctx->item = g_object_ref(item);
 
+            char *q_path = g_shell_quote(item->path);
             char *remote_cmd = g_strdup_printf(
-                "cd %s && pwd && echo '---' && ls -1pA", item->path);
+                "cd %s && pwd && echo '---' && ls -1pA", q_path);
+            g_free(q_path);
             ssh_run_async(app, remote_cmd, on_remote_dir_finish, ctx);
             g_free(remote_cmd);
         } else {
@@ -289,6 +293,105 @@ static void on_file_tree_click(GtkGestureClick *gesture G_GNUC_UNUSED,
     file_tree_act_on(app, selected);
 }
 
+static char *get_parent_dir(const char *path);
+
+/* ── Internal drag & drop helpers ───────────────────────────────────── */
+
+static GdkContentProvider *on_drag_prepare(GtkDragSource *source G_GNUC_UNUSED,
+                                            double x G_GNUC_UNUSED,
+                                            double y G_GNUC_UNUSED,
+                                            gpointer data)
+{
+    EdFileItem *item = data;
+    if (!item->path || !item->path[0]) return NULL;
+    GValue val = G_VALUE_INIT;
+    g_value_init(&val, G_TYPE_STRING);
+    g_value_set_string(&val, item->path);
+    GdkContentProvider *provider = gdk_content_provider_new_for_value(&val);
+    g_value_unset(&val);
+    return provider;
+}
+
+static void on_drag_begin(GtkDragSource *source G_GNUC_UNUSED,
+                           GdkDrag *drag G_GNUC_UNUSED,
+                           gpointer data)
+{
+    EdFileItem *item = data;
+    (void)item;
+}
+
+static void do_move_file(EdApp *app, const char *src_path, const char *dest_dir)
+{
+    char *basename = g_path_get_basename(src_path);
+    char *dest_path;
+
+    if (app->ssh_connected) {
+        dest_path = g_strdup_printf("%s/%s", dest_dir, basename);
+        char *q_src = g_shell_quote(src_path);
+        char *q_dst = g_shell_quote(dest_path);
+        char *cmd = g_strdup_printf("mv %s %s", q_src, q_dst);
+        g_free(q_src);
+        g_free(q_dst);
+        char *out = ssh_run(app, cmd);
+        g_free(cmd);
+        g_free(out);
+    } else {
+        dest_path = g_build_filename(dest_dir, basename, NULL);
+        GFile *src_f = g_file_new_for_path(src_path);
+        GFile *dst_f = g_file_new_for_path(dest_path);
+        g_file_move(src_f, dst_f, G_FILE_COPY_NONE, NULL, NULL, NULL, NULL);
+        g_object_unref(src_f);
+        g_object_unref(dst_f);
+    }
+
+    /* update open tabs */
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        if (t->filepath && strcmp(t->filepath, src_path) == 0) {
+            g_free(t->filepath);
+            t->filepath = g_strdup(dest_path);
+            update_tab_label(t);
+        }
+    }
+
+    g_free(dest_path);
+    g_free(basename);
+}
+
+static gboolean on_row_drop(GtkDropTarget *target G_GNUC_UNUSED,
+                              const GValue *value,
+                              double x G_GNUC_UNUSED,
+                              double y G_GNUC_UNUSED,
+                              gpointer data)
+{
+    EdFileItem *dest_item = g_object_get_data(G_OBJECT(target), "ed-item");
+    EdApp *app = data;
+
+    if (!dest_item || !dest_item->is_dir) return FALSE;
+
+    if (G_VALUE_HOLDS(value, G_TYPE_STRING)) {
+        const char *src_path = g_value_get_string(value);
+        if (!src_path || !*src_path) return FALSE;
+
+        /* don't move into self */
+        if (g_str_has_prefix(dest_item->path, src_path)) return FALSE;
+
+        /* don't move if already in this dir */
+        char *src_parent = get_parent_dir(src_path);
+        gboolean same = (strcmp(src_parent, dest_item->path) == 0);
+        g_free(src_parent);
+        if (same) return FALSE;
+
+        do_move_file(app, src_path, dest_item->path);
+        refresh_file_browser(app);
+        return TRUE;
+    }
+
+    return FALSE;
+}
+
+/* ── Factory callbacks ─────────────────────────────────────────────── */
+
 static void on_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
                              GtkListItem *list_item,
                              gpointer data G_GNUC_UNUSED)
@@ -309,8 +412,9 @@ static void on_factory_setup(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 
 static void on_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
                             GtkListItem *list_item,
-                            gpointer data G_GNUC_UNUSED)
+                            gpointer data)
 {
+    EdApp *app = data;
     GtkTreeListRow *row = gtk_list_item_get_item(list_item);
     EdFileItem *item = gtk_tree_list_row_get_item(row);
 
@@ -332,6 +436,25 @@ static void on_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 
     gtk_label_set_text(GTK_LABEL(label), item->name);
 
+    /* drag source — any item can be dragged */
+    if (item->path && item->path[0]) {
+        GtkDragSource *drag = gtk_drag_source_new();
+        gtk_drag_source_set_actions(drag, GDK_ACTION_MOVE);
+        g_signal_connect(drag, "prepare", G_CALLBACK(on_drag_prepare), item);
+        g_signal_connect(drag, "drag-begin", G_CALLBACK(on_drag_begin), item);
+        gtk_widget_add_controller(box, GTK_EVENT_CONTROLLER(drag));
+        g_object_set_data(G_OBJECT(box), "ed-drag", drag);
+    }
+
+    /* drop target — only directories accept drops */
+    if (item->is_dir) {
+        GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_STRING, GDK_ACTION_MOVE);
+        g_object_set_data(G_OBJECT(drop), "ed-item", item);
+        g_signal_connect(drop, "drop", G_CALLBACK(on_row_drop), app);
+        gtk_widget_add_controller(box, GTK_EVENT_CONTROLLER(drop));
+        g_object_set_data(G_OBJECT(box), "ed-drop", drop);
+    }
+
     g_object_unref(item);
 }
 
@@ -341,6 +464,23 @@ static void on_factory_unbind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 {
     GtkWidget *expander = gtk_list_item_get_child(list_item);
     gtk_tree_expander_set_list_row(GTK_TREE_EXPANDER(expander), NULL);
+
+    GtkWidget *box = gtk_tree_expander_get_child(GTK_TREE_EXPANDER(expander));
+    if (!box) return;
+
+    /* remove drag source */
+    GtkDragSource *drag = g_object_get_data(G_OBJECT(box), "ed-drag");
+    if (drag) {
+        gtk_widget_remove_controller(box, GTK_EVENT_CONTROLLER(drag));
+        g_object_set_data(G_OBJECT(box), "ed-drag", NULL);
+    }
+
+    /* remove drop target */
+    GtkDropTarget *drop = g_object_get_data(G_OBJECT(box), "ed-drop");
+    if (drop) {
+        gtk_widget_remove_controller(box, GTK_EVENT_CONTROLLER(drop));
+        g_object_set_data(G_OBJECT(box), "ed-drop", NULL);
+    }
 }
 
 /* ── Refresh & inotify auto-refresh ─────────────────────────────────── */
@@ -461,6 +601,555 @@ static void on_refresh_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     refresh_file_browser((EdApp *)data);
 }
 
+/* ── File/Folder CRUD ──────────────────────────────────────────────── */
+
+/* Helper: get parent directory of a path */
+static char *get_parent_dir(const char *path)
+{
+    char *dir = g_path_get_dirname(path);
+    if (!dir || g_strcmp0(dir, ".") == 0) {
+        g_free(dir);
+        return g_get_current_dir();
+    }
+    return dir;
+}
+
+/* ── Name input dialog ─────────────────────────────────────────────── */
+
+typedef struct {
+    EdApp *app;
+    GtkWidget *dialog;
+    GtkWidget *entry;
+    gboolean is_folder;      /* for create ops */
+    gboolean is_rename;
+    char *target_path;       /* existing path for rename/context */
+    char *parent_dir;        /* parent dir for create ops */
+} NameDialogCtx;
+
+static void name_dialog_free(NameDialogCtx *ctx)
+{
+    g_free(ctx->target_path);
+    g_free(ctx->parent_dir);
+    g_free(ctx);
+}
+
+static void on_name_dialog_cancel(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    NameDialogCtx *ctx = data;
+    gtk_window_destroy(GTK_WINDOW(ctx->dialog));
+    name_dialog_free(ctx);
+}
+
+static void do_local_create(NameDialogCtx *ctx, const char *name)
+{
+    char *fullpath = g_build_filename(ctx->parent_dir, name, NULL);
+    if (ctx->is_folder) {
+        if (g_mkdir_with_parents(fullpath, 0755) != 0)
+            g_warning("Cannot create directory: %s", fullpath);
+    } else {
+        if (!g_file_set_contents(fullpath, "", 0, NULL))
+            g_warning("Cannot create file: %s", fullpath);
+        else
+            open_file_in_tab(ctx->app, fullpath);
+    }
+    g_free(fullpath);
+}
+
+static void do_remote_create(NameDialogCtx *ctx, const char *name)
+{
+    char *q_parent = g_shell_quote(ctx->parent_dir);
+    char *q_name = g_shell_quote(name);
+    char *cmd;
+    if (ctx->is_folder)
+        cmd = g_strdup_printf("mkdir -p %s/%s", q_parent, q_name);
+    else
+        cmd = g_strdup_printf("touch %s/%s", q_parent, q_name);
+    g_free(q_parent);
+    g_free(q_name);
+
+    char *out = ssh_run(ctx->app, cmd);
+    g_free(cmd);
+    g_free(out);
+
+    if (!ctx->is_folder) {
+        char *fullpath = g_strdup_printf("%s/%s", ctx->parent_dir, name);
+        open_remote_file_in_tab(ctx->app, fullpath);
+        g_free(fullpath);
+    }
+}
+
+static void do_local_rename(NameDialogCtx *ctx, const char *new_name)
+{
+    char *dir = get_parent_dir(ctx->target_path);
+    char *new_path = g_build_filename(dir, new_name, NULL);
+    if (g_rename(ctx->target_path, new_path) != 0)
+        g_warning("Rename failed: %s → %s", ctx->target_path, new_path);
+    else {
+        /* update any open tabs with the old path */
+        for (guint i = 0; i < ctx->app->tabs->len; i++) {
+            TabInfo *t = g_ptr_array_index(ctx->app->tabs, i);
+            if (t->filepath && strcmp(t->filepath, ctx->target_path) == 0) {
+                g_free(t->filepath);
+                t->filepath = g_strdup(new_path);
+                update_tab_label(t);
+            }
+        }
+    }
+    g_free(new_path);
+    g_free(dir);
+}
+
+static void do_remote_rename(NameDialogCtx *ctx, const char *new_name)
+{
+    char *dir = get_parent_dir(ctx->target_path);
+    char *q_old = g_shell_quote(ctx->target_path);
+    char *new_path = g_strdup_printf("%s/%s", dir, new_name);
+    char *q_new = g_shell_quote(new_path);
+    char *cmd = g_strdup_printf("mv %s %s", q_old, q_new);
+    g_free(q_old);
+    g_free(q_new);
+
+    char *out = ssh_run(ctx->app, cmd);
+    g_free(cmd);
+    g_free(out);
+
+    /* update open tabs */
+    for (guint i = 0; i < ctx->app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(ctx->app->tabs, i);
+        if (t->filepath && strcmp(t->filepath, ctx->target_path) == 0) {
+            g_free(t->filepath);
+            t->filepath = g_strdup(new_path);
+            update_tab_label(t);
+        }
+    }
+    g_free(new_path);
+    g_free(dir);
+}
+
+static void on_name_dialog_ok(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    NameDialogCtx *ctx = data;
+    const char *name = gtk_editable_get_text(GTK_EDITABLE(ctx->entry));
+    if (!name || !*name) return;
+
+    if (ctx->is_rename) {
+        if (ctx->app->ssh_connected)
+            do_remote_rename(ctx, name);
+        else
+            do_local_rename(ctx, name);
+    } else {
+        if (ctx->app->ssh_connected)
+            do_remote_create(ctx, name);
+        else
+            do_local_create(ctx, name);
+    }
+
+    refresh_file_browser(ctx->app);
+    gtk_window_destroy(GTK_WINDOW(ctx->dialog));
+    name_dialog_free(ctx);
+}
+
+static gboolean on_name_entry_key(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
+                                    guint keyval,
+                                    guint keycode G_GNUC_UNUSED,
+                                    GdkModifierType state G_GNUC_UNUSED,
+                                    gpointer data)
+{
+    NameDialogCtx *ctx = data;
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        on_name_dialog_ok(NULL, ctx);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_Escape) {
+        on_name_dialog_cancel(NULL, ctx);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void show_name_dialog(EdApp *app, const char *title,
+                              const char *initial_text,
+                              const char *parent_dir,
+                              const char *target_path,
+                              gboolean is_folder, gboolean is_rename)
+{
+    NameDialogCtx *ctx = g_new0(NameDialogCtx, 1);
+    ctx->app = app;
+    ctx->is_folder = is_folder;
+    ctx->is_rename = is_rename;
+    ctx->target_path = g_strdup(target_path);
+    ctx->parent_dir = g_strdup(parent_dir);
+
+    ctx->dialog = gtk_window_new();
+    gtk_window_set_title(GTK_WINDOW(ctx->dialog), title);
+    gtk_window_set_transient_for(GTK_WINDOW(ctx->dialog), GTK_WINDOW(app->window));
+    gtk_window_set_modal(GTK_WINDOW(ctx->dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(ctx->dialog), 340, -1);
+    gtk_window_set_resizable(GTK_WINDOW(ctx->dialog), FALSE);
+
+    GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_start(vbox, 16);
+    gtk_widget_set_margin_end(vbox, 16);
+    gtk_widget_set_margin_top(vbox, 16);
+    gtk_widget_set_margin_bottom(vbox, 16);
+
+    ctx->entry = gtk_entry_new();
+    if (initial_text)
+        gtk_editable_set_text(GTK_EDITABLE(ctx->entry), initial_text);
+    gtk_box_append(GTK_BOX(vbox), ctx->entry);
+
+    /* select name without extension for rename */
+    if (is_rename && initial_text && !is_folder) {
+        const char *dot = strrchr(initial_text, '.');
+        if (dot && dot != initial_text) {
+            int end_pos = (int)(dot - initial_text);
+            gtk_editable_select_region(GTK_EDITABLE(ctx->entry), 0, end_pos);
+        }
+    }
+
+    GtkEventController *key_ctrl = gtk_event_controller_key_new();
+    g_signal_connect(key_ctrl, "key-pressed",
+                     G_CALLBACK(on_name_entry_key), ctx);
+    gtk_widget_add_controller(ctx->entry, key_ctrl);
+
+    GtkWidget *btn_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(btn_box, GTK_ALIGN_END);
+
+    GtkWidget *cancel_btn = gtk_button_new_with_label("Cancel");
+    g_signal_connect(cancel_btn, "clicked", G_CALLBACK(on_name_dialog_cancel), ctx);
+    gtk_box_append(GTK_BOX(btn_box), cancel_btn);
+
+    GtkWidget *ok_btn = gtk_button_new_with_label(is_rename ? "Rename" : "Create");
+    gtk_widget_add_css_class(ok_btn, "suggested-action");
+    g_signal_connect(ok_btn, "clicked", G_CALLBACK(on_name_dialog_ok), ctx);
+    gtk_box_append(GTK_BOX(btn_box), ok_btn);
+
+    gtk_box_append(GTK_BOX(vbox), btn_box);
+    gtk_window_set_child(GTK_WINDOW(ctx->dialog), vbox);
+    gtk_window_present(GTK_WINDOW(ctx->dialog));
+    gtk_widget_grab_focus(ctx->entry);
+}
+
+/* ── Delete confirmation ───────────────────────────────────────────── */
+
+typedef struct {
+    EdApp *app;
+    char *path;
+    gboolean is_dir;
+} DeleteCtx;
+
+static void on_delete_response(GObject *source, GAsyncResult *result,
+                                gpointer data)
+{
+    DeleteCtx *ctx = data;
+    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source),
+                                                 result, NULL);
+    if (choice != 0) goto out; /* not "Delete" */
+
+    if (ctx->app->ssh_connected) {
+        char *q_path = g_shell_quote(ctx->path);
+        char *cmd = ctx->is_dir
+            ? g_strdup_printf("rm -rf %s", q_path)
+            : g_strdup_printf("rm -f %s", q_path);
+        g_free(q_path);
+        char *out = ssh_run(ctx->app, cmd);
+        g_free(cmd);
+        g_free(out);
+    } else {
+        if (ctx->is_dir) {
+            /* recursive delete via GFile */
+            GFile *gf = g_file_new_for_path(ctx->path);
+            /* g_file_trash is safer but not always available;
+               use rm -rf via spawn for dirs */
+            char *argv[] = { "rm", "-rf", ctx->path, NULL };
+            g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                         NULL, NULL, NULL, NULL, NULL, NULL);
+            g_object_unref(gf);
+        } else {
+            g_unlink(ctx->path);
+        }
+    }
+
+    /* close any open tabs for this file */
+    for (guint i = 0; i < ctx->app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(ctx->app->tabs, i);
+        if (t->filepath && strcmp(t->filepath, ctx->path) == 0) {
+            t->modified = FALSE; /* skip save prompt */
+            close_tab_immediate(ctx->app, t);
+            break;
+        }
+    }
+
+    refresh_file_browser(ctx->app);
+
+out:
+    g_free(ctx->path);
+    g_free(ctx);
+}
+
+static void do_delete(EdApp *app, const char *path, gboolean is_dir)
+{
+    char *basename = g_path_get_basename(path);
+    char *msg = g_strdup_printf("Delete \"%s\"?", basename);
+    g_free(basename);
+
+    GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", msg);
+    g_free(msg);
+    gtk_alert_dialog_set_detail(dlg,
+        is_dir ? "This will delete the folder and all its contents."
+               : "This action cannot be undone.");
+    const char *buttons[] = { "Delete", "Cancel", NULL };
+    gtk_alert_dialog_set_buttons(dlg, buttons);
+    gtk_alert_dialog_set_cancel_button(dlg, 1);
+    gtk_alert_dialog_set_default_button(dlg, 1);
+
+    DeleteCtx *ctx = g_new0(DeleteCtx, 1);
+    ctx->app = app;
+    ctx->path = g_strdup(path);
+    ctx->is_dir = is_dir;
+
+    gtk_alert_dialog_choose(dlg, GTK_WINDOW(app->window), NULL,
+                             on_delete_response, ctx);
+    g_object_unref(dlg);
+}
+
+/* ── Context menu ──────────────────────────────────────────────────── */
+
+static void clear_context(EdApp *app)
+{
+    g_clear_object(&app->context_item);
+    g_free(app->context_parent_dir);
+    app->context_parent_dir = NULL;
+}
+
+static void on_ctx_new_file(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    EdApp *app = data;
+    gtk_popover_popdown(GTK_POPOVER(app->file_context_menu));
+    show_name_dialog(app, "New File", NULL,
+                     app->context_parent_dir, NULL, FALSE, FALSE);
+    clear_context(app);
+}
+
+static void on_ctx_new_folder(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    EdApp *app = data;
+    gtk_popover_popdown(GTK_POPOVER(app->file_context_menu));
+    show_name_dialog(app, "New Folder", NULL,
+                     app->context_parent_dir, NULL, TRUE, FALSE);
+    clear_context(app);
+}
+
+static void on_ctx_rename(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    EdApp *app = data;
+    gtk_popover_popdown(GTK_POPOVER(app->file_context_menu));
+    if (!app->context_item) return;
+
+    show_name_dialog(app, "Rename", app->context_item->name,
+                     NULL, app->context_item->path,
+                     app->context_item->is_dir, TRUE);
+    clear_context(app);
+}
+
+static void on_ctx_delete(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    EdApp *app = data;
+    gtk_popover_popdown(GTK_POPOVER(app->file_context_menu));
+    if (!app->context_item)  return;
+
+    do_delete(app, app->context_item->path, app->context_item->is_dir);
+    clear_context(app);
+}
+
+static GtkWidget *build_context_menu(EdApp *app)
+{
+    GtkWidget *popover = gtk_popover_new();
+    gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+    gtk_widget_set_halign(popover, GTK_ALIGN_START);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+
+    const struct { const char *label; GCallback cb; } items[] = {
+        { "New File…",    G_CALLBACK(on_ctx_new_file)   },
+        { "New Folder…",  G_CALLBACK(on_ctx_new_folder) },
+        { "Rename…",      G_CALLBACK(on_ctx_rename)     },
+        { "Delete",       G_CALLBACK(on_ctx_delete)     },
+    };
+
+    for (guint i = 0; i < G_N_ELEMENTS(items); i++) {
+        GtkWidget *btn = gtk_button_new_with_label(items[i].label);
+        gtk_widget_add_css_class(btn, "flat");
+        gtk_button_set_has_frame(GTK_BUTTON(btn), FALSE);
+        gtk_widget_set_halign(btn, GTK_ALIGN_FILL);
+        g_signal_connect(btn, "clicked", items[i].cb, app);
+        gtk_box_append(GTK_BOX(box), btn);
+    }
+
+    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    return popover;
+}
+
+static void on_file_tree_right_click(GtkGestureClick *gesture,
+                                      int n_press G_GNUC_UNUSED,
+                                      double x, double y,
+                                      gpointer data)
+{
+    EdApp *app = data;
+
+    /* find the clicked row */
+    GtkSelectionModel *sel_model = gtk_list_view_get_model(
+        GTK_LIST_VIEW(app->file_tree));
+    guint pos = gtk_single_selection_get_selected(
+        GTK_SINGLE_SELECTION(sel_model));
+
+    clear_context(app);
+
+    if (pos != GTK_INVALID_LIST_POSITION) {
+        GtkTreeListRow *row = g_list_model_get_item(
+            G_LIST_MODEL(sel_model), pos);
+        if (row) {
+            app->context_item = gtk_tree_list_row_get_item(row);
+            if (app->context_item) {
+                if (app->context_item->is_dir)
+                    app->context_parent_dir = g_strdup(app->context_item->path);
+                else
+                    app->context_parent_dir = get_parent_dir(app->context_item->path);
+            }
+            g_object_unref(row);
+        }
+    }
+
+    if (!app->context_parent_dir) {
+        char *cwd = g_get_current_dir();
+        app->context_parent_dir = cwd;
+    }
+
+    /* position and show the popover */
+    GdkRectangle rect = { (int)x, (int)y, 1, 1 };
+    gtk_popover_set_pointing_to(GTK_POPOVER(app->file_context_menu), &rect);
+    gtk_popover_popup(GTK_POPOVER(app->file_context_menu));
+
+    (void)gesture;
+}
+
+/* ── Drag & drop ───────────────────────────────────────────────────── */
+
+static void copy_recursive(const char *src, const char *dest_dir)
+{
+    char *basename = g_path_get_basename(src);
+    char *dest = g_build_filename(dest_dir, basename, NULL);
+    g_free(basename);
+
+    if (g_file_test(src, G_FILE_TEST_IS_DIR)) {
+        g_mkdir_with_parents(dest, 0755);
+        GDir *dir = g_dir_open(src, 0, NULL);
+        if (dir) {
+            const char *name;
+            while ((name = g_dir_read_name(dir)) != NULL) {
+                char *child = g_build_filename(src, name, NULL);
+                copy_recursive(child, dest);
+                g_free(child);
+            }
+            g_dir_close(dir);
+        }
+    } else {
+        GFile *src_f = g_file_new_for_path(src);
+        GFile *dest_f = g_file_new_for_path(dest);
+        g_file_copy(src_f, dest_f, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, NULL);
+        g_object_unref(src_f);
+        g_object_unref(dest_f);
+    }
+    g_free(dest);
+}
+
+static gboolean on_file_drop(GtkDropTarget *target G_GNUC_UNUSED,
+                              const GValue *value,
+                              double x G_GNUC_UNUSED,
+                              double y G_GNUC_UNUSED,
+                              gpointer data)
+{
+    EdApp *app = data;
+
+    if (!G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST))
+        return FALSE;
+
+    /* determine target directory: selected folder or cwd */
+    char *target_dir = NULL;
+    GtkSelectionModel *sel_model = gtk_list_view_get_model(
+        GTK_LIST_VIEW(app->file_tree));
+    guint pos = gtk_single_selection_get_selected(GTK_SINGLE_SELECTION(sel_model));
+    if (pos != GTK_INVALID_LIST_POSITION) {
+        GtkTreeListRow *row = g_list_model_get_item(G_LIST_MODEL(sel_model), pos);
+        if (row) {
+            EdFileItem *item = gtk_tree_list_row_get_item(row);
+            if (item) {
+                if (item->is_dir)
+                    target_dir = g_strdup(item->path);
+                else
+                    target_dir = get_parent_dir(item->path);
+                g_object_unref(item);
+            }
+            g_object_unref(row);
+        }
+    }
+    if (!target_dir)
+        target_dir = g_get_current_dir();
+
+    GSList *files = g_value_get_boxed(value);
+    for (GSList *l = files; l; l = l->next) {
+        GFile *gfile = l->data;
+        char *path = g_file_get_path(gfile);
+        if (path) {
+            if (app->ssh_connected) {
+                /* upload via scp-like: cat local | ssh cat > remote */
+                if (g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+                    char *basename = g_path_get_basename(path);
+                    char *remote_path = g_strdup_printf("%s/%s", target_dir, basename);
+                    char *q_remote = g_shell_quote(remote_path);
+                    g_free(remote_path);
+                    char *contents = NULL;
+                    gsize len = 0;
+                    if (g_file_get_contents(path, &contents, &len, NULL)) {
+                        char *remote_cmd = g_strdup_printf("cat > %s", q_remote);
+                        char *cmd_str = ssh_build_cmd(app, remote_cmd);
+                        g_free(remote_cmd);
+
+                        char **argv = NULL;
+                        if (g_shell_parse_argv(cmd_str, NULL, &argv, NULL)) {
+                            GSubprocessLauncher *launcher =
+                                g_subprocess_launcher_new(
+                                    G_SUBPROCESS_FLAGS_STDIN_PIPE);
+                            GError *err = NULL;
+                            GSubprocess *proc =
+                                g_subprocess_launcher_spawnv(launcher,
+                                    (const char *const *)argv, &err);
+                            g_object_unref(launcher);
+                            if (proc) {
+                                g_subprocess_communicate_utf8(proc, contents,
+                                    NULL, NULL, NULL, NULL);
+                                g_object_unref(proc);
+                            }
+                            g_strfreev(argv);
+                        }
+                        g_free(cmd_str);
+                        g_free(contents);
+                    }
+                    g_free(q_remote);
+                    g_free(basename);
+                }
+            } else {
+                copy_recursive(path, target_dir);
+            }
+            g_free(path);
+        }
+    }
+
+    refresh_file_browser(app);
+    g_free(target_dir);
+    return TRUE;
+}
+
 void build_file_browser(EdApp *app)
 {
     app->file_panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -496,9 +1185,9 @@ void build_file_browser(EdApp *app)
 
     /* factory */
     GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
-    g_signal_connect(factory, "setup", G_CALLBACK(on_factory_setup), NULL);
-    g_signal_connect(factory, "bind", G_CALLBACK(on_factory_bind), NULL);
-    g_signal_connect(factory, "unbind", G_CALLBACK(on_factory_unbind), NULL);
+    g_signal_connect(factory, "setup", G_CALLBACK(on_factory_setup), app);
+    g_signal_connect(factory, "bind", G_CALLBACK(on_factory_bind), app);
+    g_signal_connect(factory, "unbind", G_CALLBACK(on_factory_unbind), app);
 
     /* list view */
     app->file_tree = gtk_list_view_new(GTK_SELECTION_MODEL(selection), factory);
@@ -513,6 +1202,21 @@ void build_file_browser(EdApp *app)
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
     g_signal_connect(click, "released", G_CALLBACK(on_file_tree_click), app);
     gtk_widget_add_controller(app->file_tree, GTK_EVENT_CONTROLLER(click));
+
+    /* Right click → context menu */
+    GtkGesture *rclick = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rclick), GDK_BUTTON_SECONDARY);
+    g_signal_connect(rclick, "pressed", G_CALLBACK(on_file_tree_right_click), app);
+    gtk_widget_add_controller(app->file_tree, GTK_EVENT_CONTROLLER(rclick));
+
+    /* context menu popover */
+    app->file_context_menu = build_context_menu(app);
+    gtk_widget_set_parent(app->file_context_menu, app->file_tree);
+
+    /* drag & drop — accept files from external apps */
+    GtkDropTarget *drop = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
+    g_signal_connect(drop, "drop", G_CALLBACK(on_file_drop), app);
+    gtk_widget_add_controller(app->file_tree, GTK_EVENT_CONTROLLER(drop));
 
     app->file_scrolled = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->file_scrolled),

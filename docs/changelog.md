@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.6.0 — 2026-03-04
+
+### Added
+- **Find & Replace (Ctrl+H)** — replace entry row below search bar with Replace and Replace All buttons; uses `GtkSourceSearchContext` replace methods
+- **Save As (Ctrl+Shift+S)** — `GtkFileDialog` save dialog; Ctrl+S on untitled tabs now triggers Save As automatically; sets language from new filename
+- **Unsaved changes warning** — tab close (X button, Ctrl+W) shows Save/Discard/Cancel dialog if modified; window close checks all tabs with Save All/Discard All/Cancel
+- **File browser CRUD** — right-click context menu with New File, New Folder, Rename, Delete; name input dialogs; works both locally and over SSH
+- **File browser drag & drop** — drop files from external file manager to copy into project; drag files/folders within browser to move between directories
+- **Find and Replace menu item** — Edit → Find and Replace
+
+### Changed
+- `close_current_tab()` now routes through `close_tab_with_confirm()` for unsaved changes check
+- `save_current_tab()` redirects to `save_as_current_tab()` when filepath is NULL (was silently failing)
+- Tab identity now uses `page_widget` (GtkOverlay) instead of `scrolled` directly
+- Rename in file browser updates open tab paths; delete closes affected tabs
+
+## 0.5.0 — 2026-03-04
+
+### Added
+- **Ctrl+F Search bar** — GtkRevealer overlay at top-right of editor with search entry, match count ("N of M"), prev/next navigation (Enter/Shift+Enter), close (Escape)
+- **Search highlighting** — GtkSourceSearchContext highlights all matches yellow in the editor
+- **Scrollbar match marks** — GtkDrawingArea overlay on right edge of each tab shows yellow tick marks at match positions
+- **Find menu item** — Edit → Find
+
+### Security
+- **Command injection prevention** — replaced all `system()` calls in SSH with `g_spawn_sync`/`g_spawn_async` using argv arrays; all shell arguments (paths, user@host) now escaped via `g_shell_quote()`
+- **Askpass hardening** — temp askpass script created via `g_mkstemp()` with `fchmod()` before writing (no TOCTOU race, unpredictable filename)
+- **Terminal cd injection** — directory path in `cd` command sent to VTE now properly quoted
+
+### Fixed
+- **Use-after-free on remote save** — text buffer passed to `g_subprocess_communicate_utf8_async` is now freed in the async callback instead of immediately after the call
+- **Tab reorder crash** — tab close and current-tab lookup now find `TabInfo` by widget pointer instead of array index, preventing desync after drag-reordering tabs
+- **Indenter tab calculation** — tab-mode indent now correctly divides column width by `tab_width` (e.g. 8 columns = 2 tabs at width 4, not 8 tabs)
+- **SSH polling timeout** — connection polling now stops after 30 seconds with a warning instead of running indefinitely
+
 ## 0.4.0 — 2026-03-03
 
 ### Added

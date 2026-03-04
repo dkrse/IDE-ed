@@ -6,10 +6,16 @@
 
 char *ssh_build_cmd(EdApp *app, const char *remote_cmd)
 {
-    return g_strdup_printf(
-        "ssh -o ControlPath=%s -p %d %s@%s -- %s",
-        app->ssh_ctl_path, app->ssh_port, app->ssh_user, app->ssh_host,
-        remote_cmd);
+    char *q_ctl = g_shell_quote(app->ssh_ctl_path);
+    char *q_user_host = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
+    char *q_uh = g_shell_quote(q_user_host);
+    char *cmd = g_strdup_printf(
+        "ssh -o ControlPath=%s -p %d %s -- %s",
+        q_ctl, app->ssh_port, q_uh, remote_cmd);
+    g_free(q_ctl);
+    g_free(q_user_host);
+    g_free(q_uh);
+    return cmd;
 }
 
 char *ssh_run(EdApp *app, const char *remote_cmd)
@@ -105,11 +111,16 @@ void ssh_stop_master(EdApp *app)
 {
     if (!app->ssh_ctl_path) return;
 
-    char *cmd = g_strdup_printf(
-        "ssh -o ControlPath=%s -O exit %s@%s 2>/dev/null",
-        app->ssh_ctl_path, app->ssh_user, app->ssh_host);
-    (void)system(cmd);
-    g_free(cmd);
+    char *ctl_opt = g_strdup_printf("ControlPath=%s", app->ssh_ctl_path);
+    char *userhost = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
+    const char *argv[] = {
+        "ssh", "-o", ctl_opt, "-O", "exit", userhost, NULL
+    };
+    g_spawn_sync(NULL, (char **)argv, NULL,
+                 G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                 NULL, NULL, NULL, NULL, NULL, NULL);
+    g_free(ctl_opt);
+    g_free(userhost);
 
     g_free(app->ssh_ctl_path);
     app->ssh_ctl_path = NULL;
@@ -127,9 +138,15 @@ void ssh_stop_master(EdApp *app)
 /* Create a temporary script that echoes the password (for SSH_ASKPASS) */
 static char *create_askpass_script(const char *password)
 {
-    char *path = g_strdup_printf("/tmp/ed-askpass-%d", getpid());
-    FILE *f = fopen(path, "w");
-    if (!f) { g_free(path); return NULL; }
+    char *path = g_strdup("/tmp/ed-askpass-XXXXXX");
+    int fd = g_mkstemp(path);
+    if (fd < 0) { g_free(path); return NULL; }
+
+    /* set executable before writing content */
+    fchmod(fd, 0700);
+
+    FILE *f = fdopen(fd, "w");
+    if (!f) { close(fd); unlink(path); g_free(path); return NULL; }
 
     /* Single-quote escape: replace ' with '\'' */
     fprintf(f, "#!/bin/sh\necho '");
@@ -141,7 +158,6 @@ static char *create_askpass_script(const char *password)
     }
     fprintf(f, "'\n");
     fclose(f);
-    chmod(path, 0700);
     return path;
 }
 
@@ -164,30 +180,71 @@ static void ssh_establish_master(EdApp *app, const char *password)
 
     /* SSH_ASKPASS_REQUIRE=force makes ssh use SSH_ASKPASS even without
        a terminal. setsid detaches from the controlling terminal. */
-    char *cmd = g_strdup_printf(
-        "SSH_ASKPASS='%s' SSH_ASKPASS_REQUIRE=force "
-        "setsid ssh -M -N -o StrictHostKeyChecking=accept-new "
-        "-o ControlPath='%s' -o ServerAliveInterval=30 "
-        "-p %d %s@%s &",
-        app->ssh_askpass_path, app->ssh_ctl_path,
-        app->ssh_port, app->ssh_user, app->ssh_host);
-    (void)system(cmd);
-    g_free(cmd);
+    char *ctl_opt = g_strdup_printf("ControlPath=%s", app->ssh_ctl_path);
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", app->ssh_port);
+    char *userhost = g_strdup_printf("%s@%s", app->ssh_user, app->ssh_host);
+
+    const char *argv[] = {
+        "setsid", "ssh", "-M", "-N",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", ctl_opt,
+        "-o", "ServerAliveInterval=30",
+        "-p", port_str,
+        userhost, NULL
+    };
+    char **envp = g_environ_setenv(g_get_environ(), "SSH_ASKPASS",
+                                    app->ssh_askpass_path, TRUE);
+    envp = g_environ_setenv(envp, "SSH_ASKPASS_REQUIRE", "force", TRUE);
+
+    g_spawn_async(NULL, (char **)argv, envp,
+                  G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL);
+    g_strfreev(envp);
+    g_free(ctl_opt);
+    g_free(userhost);
 }
 
 /* Once master is ready, connect terminal and clean up */
+#define SSH_POLL_INTERVAL_MS   300
+#define SSH_POLL_TIMEOUT_MS  30000
+#define SSH_POLL_MAX_ATTEMPTS (SSH_POLL_TIMEOUT_MS / SSH_POLL_INTERVAL_MS)
+
+typedef struct {
+    EdApp *app;
+    int attempts;
+} SshPollCtx;
+
 static gboolean poll_ssh_master_then_connect(gpointer data)
 {
-    EdApp *app = data;
-    if (!app->ssh_ctl_path || !app->ssh_connected)
+    SshPollCtx *ctx = data;
+    EdApp *app = ctx->app;
+
+    if (!app->ssh_ctl_path || !app->ssh_connected) {
+        g_free(ctx);
         return G_SOURCE_REMOVE;
+    }
 
     if (g_file_test(app->ssh_ctl_path, G_FILE_TEST_EXISTS)) {
         cleanup_askpass(app);
         refresh_file_browser(app);
         spawn_ssh_session(app);
+        g_free(ctx);
         return G_SOURCE_REMOVE;
     }
+
+    ctx->attempts++;
+    if (ctx->attempts >= SSH_POLL_MAX_ATTEMPTS) {
+        g_warning("SSH connection timed out after %d seconds",
+                  SSH_POLL_TIMEOUT_MS / 1000);
+        cleanup_askpass(app);
+        app->ssh_connected = FALSE;
+        g_free(app->ssh_ctl_path); app->ssh_ctl_path = NULL;
+        g_free(app->ssh_host); app->ssh_host = NULL;
+        g_free(app->ssh_user); app->ssh_user = NULL;
+        g_free(ctx);
+        return G_SOURCE_REMOVE;
+    }
+
     return G_SOURCE_CONTINUE;
 }
 
@@ -226,7 +283,9 @@ static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
         ssh_establish_master(sd->app, pass);
 
         /* poll for socket, then connect terminal + file browser */
-        g_timeout_add(300, poll_ssh_master_then_connect, sd->app);
+        SshPollCtx *poll_ctx = g_new0(SshPollCtx, 1);
+        poll_ctx->app = sd->app;
+        g_timeout_add(SSH_POLL_INTERVAL_MS, poll_ssh_master_then_connect, poll_ctx);
     }
     gtk_window_destroy(GTK_WINDOW(sd->dialog));
     g_free(sd);

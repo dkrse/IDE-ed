@@ -3,25 +3,39 @@
 A lightweight GTK4 IDE with SSH remote editing.
 
 ```
-┌─────────────────────────────────────────────────┐
-│ Menu: [File] [Edit] [View] [SSH]                │
-├──────────┬──────────────────────────────────────┤
-│ File     │  Tabbed Editor (GtkSourceView)       │
-│ Browser  │                                      │
-│          ├──────────────────────────────────────┤
-│          │  Tabbed Terminals                     │
-└──────────┴──────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────┐
+│ Menu: [File] [Edit] [View] [SSH]                            │
+├──────────┬──────────────────────────────────────────────────┤
+│ File     │  ┌ Search Bar (Ctrl+F / Ctrl+H) ──────────────┐ │
+│ Browser  │  │  Find entry | N of M | Prev | Next | Close │ │
+│          │  │  Replace entry | Replace | Replace All      │ │
+│ Tree     │  └────────────────────────────────────────────┘ │
+│ view     │  Tabbed Editor (GtkSourceView)                  │
+│          │  • Syntax highlighting & line numbers            │
+│ right-   │  • Match highlights & scrollbar marks            │
+│ click    ├──────────────────────────────────────────────────┤
+│ CRUD     │  Tabbed Terminals (VTE)                          │
+│ menu     │  • Local & SSH sessions                          │
+├──────────┴──────────────────────────────────────────────────┤
+│ Status bar: [language] [line:col]                            │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 ## Features
 
-- **File browser** — GtkTreeListModel, single-click navigation, lazy directory loading, inotify auto-refresh
-- **Tabbed editor** — GtkSourceView with line numbers, syntax highlighting, style scheme selection, smart auto-indent
+- **Tabbed editor** — GtkSourceView with syntax highlighting, line numbers, style schemes, smart auto-indent
+- **Find & Replace** — Ctrl+F/Ctrl+H with match count, yellow highlights, scrollbar match marks, prev/next navigation
+- **Save As** — Ctrl+Shift+S, auto-triggered for untitled tabs
+- **Unsaved changes guard** — Save/Discard/Cancel on tab close; Save All/Discard All/Cancel on window close
+- **File browser** — tree view with lazy loading, inotify auto-refresh, single-click navigation
+- **File browser CRUD** — right-click context menu: New File, New Folder, Rename, Delete
+- **Drag & drop** — drag files/folders within browser to move; drop from external file manager to copy
 - **Tabbed terminals** — multiple VTE terminals with add/close
-- **SSH remote editing** — browse, open, and save files on remote servers (async directory loading)
+- **SSH remote editing** — browse, open, save files on remote servers; all CRUD and drag & drop work over SSH
 - **Settings dialog** — system font chooser, line height, line numbers, style scheme
 - **Status bar** — current language and cursor position
 - **Light theme** — clean white/gray UI
+- **Security** — no `system()` calls, all paths shell-quoted, secure temp files via `mkstemp`
 
 ## Dependencies
 
@@ -41,13 +55,19 @@ make
 | Key | Action |
 |-----|--------|
 | Ctrl+S | Save current file |
+| Ctrl+Shift+S | Save As |
 | Ctrl+O | Open file dialog |
-| Ctrl+W | Close current tab |
+| Ctrl+W | Close current tab (with unsaved prompt) |
 | Ctrl+T | New empty tab |
+| Ctrl+F | Find |
+| Ctrl+H | Find and Replace |
 | Ctrl+1 | Toggle file browser |
 | Ctrl+2 | Toggle terminal |
 | Ctrl++ | Increase font size |
 | Ctrl+- | Decrease font size |
+| Enter | Next match (in search bar) |
+| Shift+Enter | Previous match (in search bar) |
+| Escape | Close search bar |
 
 ## SSH
 

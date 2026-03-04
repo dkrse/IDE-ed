@@ -241,6 +241,26 @@ void load_css(void)
         "  background-color: #ffffff;"
         "  color: #333333;"
         "}"
+
+        /* -- search bar -- */
+        ".search-bar {"
+        "  background-color: #f0f0f0;"
+        "  border-bottom: 1px solid #d0d0d0;"
+        "  padding: 4px 8px;"
+        "}"
+        ".search-bar entry {"
+        "  min-width: 260px;"
+        "}"
+        ".search-bar label {"
+        "  font-size: 12px;"
+        "  color: #666666;"
+        "  margin-left: 8px;"
+        "  margin-right: 4px;"
+        "}"
+        ".search-bar button {"
+        "  padding: 2px 6px;"
+        "  min-height: 0;"
+        "}"
         ;
 
     gtk_css_provider_load_from_string(css, css_data);
@@ -296,7 +316,76 @@ static void on_notebook_switch_page(GtkNotebook *nb G_GNUC_UNUSED,
                                     guint page_num G_GNUC_UNUSED,
                                     gpointer data)
 {
-    update_statusbar((EdApp *)data);
+    EdApp *app = data;
+    update_statusbar(app);
+
+    /* sync search context for the new tab */
+    if (app->search_settings &&
+        gtk_source_search_settings_get_search_text(app->search_settings)) {
+        TabInfo *tab = get_tab(app, (int)page_num);
+        if (tab)
+            ensure_search_context(app, tab);
+    }
+}
+
+static void on_search_entry_changed(GtkEditable *entry G_GNUC_UNUSED,
+                                     gpointer data)
+{
+    EdApp *app = data;
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(app->search_entry));
+    gtk_source_search_settings_set_search_text(app->search_settings,
+                                                (text && *text) ? text : NULL);
+    /* ensure all tabs have search contexts */
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        ensure_search_context(app, t);
+    }
+}
+
+static gboolean on_search_entry_key(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
+                                     guint keyval,
+                                     guint keycode G_GNUC_UNUSED,
+                                     GdkModifierType state,
+                                     gpointer data)
+{
+    EdApp *app = data;
+    if (keyval == GDK_KEY_Escape) {
+        hide_search_bar(app);
+        return TRUE;
+    }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        if (state & GDK_SHIFT_MASK)
+            search_prev(app);
+        else
+            search_next(app);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_search_prev_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    search_prev((EdApp *)data);
+}
+
+static void on_search_next_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    search_next((EdApp *)data);
+}
+
+static void on_search_close_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    hide_search_bar((EdApp *)data);
+}
+
+static void on_replace_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    search_replace_one((EdApp *)data);
+}
+
+static void on_replace_all_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    search_replace_all((EdApp *)data);
 }
 
 void build_editor(EdApp *app)
@@ -309,6 +398,93 @@ void build_editor(EdApp *app)
 
     g_signal_connect(app->notebook, "switch-page",
                      G_CALLBACK(on_notebook_switch_page), app);
+
+    /* search settings (shared across all tabs) */
+    app->search_settings = gtk_source_search_settings_new();
+    gtk_source_search_settings_set_wrap_around(app->search_settings, TRUE);
+    gtk_source_search_settings_set_case_sensitive(app->search_settings, FALSE);
+
+    /* search bar */
+    GtkWidget *search_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(search_box, "search-bar");
+
+    app->search_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(app->search_entry), "Find…");
+    gtk_box_append(GTK_BOX(search_box), app->search_entry);
+
+    app->search_count_label = gtk_label_new("");
+    gtk_box_append(GTK_BOX(search_box), app->search_count_label);
+
+    GtkWidget *prev_btn = gtk_button_new_from_icon_name("go-up-symbolic");
+    gtk_widget_add_css_class(prev_btn, "flat");
+    gtk_widget_set_tooltip_text(prev_btn, "Previous (Shift+Enter)");
+    g_signal_connect(prev_btn, "clicked", G_CALLBACK(on_search_prev_clicked), app);
+    gtk_box_append(GTK_BOX(search_box), prev_btn);
+
+    GtkWidget *next_btn = gtk_button_new_from_icon_name("go-down-symbolic");
+    gtk_widget_add_css_class(next_btn, "flat");
+    gtk_widget_set_tooltip_text(next_btn, "Next (Enter)");
+    g_signal_connect(next_btn, "clicked", G_CALLBACK(on_search_next_clicked), app);
+    gtk_box_append(GTK_BOX(search_box), next_btn);
+
+    GtkWidget *close_btn = gtk_button_new_from_icon_name("window-close-symbolic");
+    gtk_widget_add_css_class(close_btn, "flat");
+    g_signal_connect(close_btn, "clicked", G_CALLBACK(on_search_close_clicked), app);
+    gtk_box_append(GTK_BOX(search_box), close_btn);
+
+    /* replace row (hidden by default, shown with Ctrl+H) */
+    app->replace_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(app->replace_row, "search-bar");
+    gtk_widget_set_visible(app->replace_row, FALSE);
+
+    app->replace_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(app->replace_entry), "Replace…");
+    gtk_box_append(GTK_BOX(app->replace_row), app->replace_entry);
+
+    GtkWidget *replace_btn = gtk_button_new_with_label("Replace");
+    gtk_widget_add_css_class(replace_btn, "flat");
+    g_signal_connect(replace_btn, "clicked", G_CALLBACK(on_replace_clicked), app);
+    gtk_box_append(GTK_BOX(app->replace_row), replace_btn);
+
+    GtkWidget *replace_all_btn = gtk_button_new_with_label("Replace All");
+    gtk_widget_add_css_class(replace_all_btn, "flat");
+    g_signal_connect(replace_all_btn, "clicked", G_CALLBACK(on_replace_all_clicked), app);
+    gtk_box_append(GTK_BOX(app->replace_row), replace_all_btn);
+
+    /* wrap search + replace in a vbox */
+    GtkWidget *search_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_box_append(GTK_BOX(search_vbox), search_box);
+    gtk_box_append(GTK_BOX(search_vbox), app->replace_row);
+
+    app->search_revealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(app->search_revealer),
+                                      GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->search_revealer), FALSE);
+    gtk_revealer_set_child(GTK_REVEALER(app->search_revealer), search_vbox);
+
+    /* search entry signals */
+    g_signal_connect(app->search_entry, "changed",
+                     G_CALLBACK(on_search_entry_changed), app);
+
+    GtkEventController *search_key = gtk_event_controller_key_new();
+    g_signal_connect(search_key, "key-pressed",
+                     G_CALLBACK(on_search_entry_key), app);
+    gtk_widget_add_controller(app->search_entry, search_key);
+
+    GtkEventController *replace_key = gtk_event_controller_key_new();
+    g_signal_connect(replace_key, "key-pressed",
+                     G_CALLBACK(on_search_entry_key), app);
+    gtk_widget_add_controller(app->replace_entry, replace_key);
+
+    /* overlay: revealer on top of notebook */
+    app->editor_overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(app->editor_overlay), app->notebook);
+
+    GtkWidget *revealer_wrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_valign(revealer_wrap, GTK_ALIGN_START);
+    gtk_widget_set_halign(revealer_wrap, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(revealer_wrap), app->search_revealer);
+    gtk_overlay_add_overlay(GTK_OVERLAY(app->editor_overlay), revealer_wrap);
 
     add_new_tab(app, NULL);
 }
@@ -328,7 +504,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
 
     switch (keyval) {
     case GDK_KEY_s:
-        save_current_tab(app);
+    case GDK_KEY_S:
+        if (state & GDK_SHIFT_MASK)
+            save_as_current_tab(app);
+        else
+            save_current_tab(app);
         return TRUE;
     case GDK_KEY_o:
         if (!app->ssh_connected)
@@ -339,6 +519,12 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
         return TRUE;
     case GDK_KEY_t:
         add_new_tab(app, NULL);
+        return TRUE;
+    case GDK_KEY_f:
+        show_search_bar(app);
+        return TRUE;
+    case GDK_KEY_h:
+        show_replace_bar(app);
         return TRUE;
     case GDK_KEY_1:
         on_toggle_files(NULL, app);
@@ -611,7 +797,9 @@ static void on_action_open_dir_finish(GObject *source, GAsyncResult *result,
             if (chdir(path) == 0) {
                 refresh_file_browser(app);
                 /* sync terminal to new directory */
-                char *cmd = g_strdup_printf("cd '%s'\n", path);
+                char *q_path = g_shell_quote(path);
+                char *cmd = g_strdup_printf("cd %s\n", q_path);
+                g_free(q_path);
                 VteTerminal *cterm = get_current_terminal(app);
                 if (cterm)
                     vte_terminal_feed_child(cterm, cmd, -1);
@@ -642,10 +830,28 @@ static void on_action_save(GSimpleAction *action G_GNUC_UNUSED,
     save_current_tab((EdApp *)data);
 }
 
+static void on_action_save_as(GSimpleAction *action G_GNUC_UNUSED,
+                              GVariant *param G_GNUC_UNUSED, gpointer data)
+{
+    save_as_current_tab((EdApp *)data);
+}
+
 static void on_action_close_tab(GSimpleAction *action G_GNUC_UNUSED,
                                 GVariant *param G_GNUC_UNUSED, gpointer data)
 {
     close_current_tab((EdApp *)data);
+}
+
+static void on_action_find(GSimpleAction *action G_GNUC_UNUSED,
+                           GVariant *param G_GNUC_UNUSED, gpointer data)
+{
+    show_search_bar((EdApp *)data);
+}
+
+static void on_action_find_replace(GSimpleAction *action G_GNUC_UNUSED,
+                                    GVariant *param G_GNUC_UNUSED, gpointer data)
+{
+    show_replace_bar((EdApp *)data);
 }
 
 static void on_action_settings(GSimpleAction *action G_GNUC_UNUSED,
@@ -696,7 +902,10 @@ static const GActionEntry app_actions[] = {
     { "open-file",       on_action_open_file,       NULL, NULL, NULL, {0} },
     { "open-dir",        on_action_open_dir,        NULL, NULL, NULL, {0} },
     { "save",            on_action_save,            NULL, NULL, NULL, {0} },
+    { "save-as",         on_action_save_as,         NULL, NULL, NULL, {0} },
     { "close-tab",       on_action_close_tab,       NULL, NULL, NULL, {0} },
+    { "find",            on_action_find,             NULL, NULL, NULL, {0} },
+    { "find-replace",    on_action_find_replace,     NULL, NULL, NULL, {0} },
     { "settings",        on_action_settings,        NULL, NULL, NULL, {0} },
     { "toggle-files",    on_action_toggle_files,    NULL, NULL, NULL, {0} },
     { "toggle-terminal", on_action_toggle_terminal, NULL, NULL, NULL, {0} },
@@ -711,10 +920,13 @@ static GMenuModel *build_menubar(void)
     g_menu_append(file_menu, "Open File…",      "app.open-file");
     g_menu_append(file_menu, "Open Directory…", "app.open-dir");
     g_menu_append(file_menu, "Save",            "app.save");
+    g_menu_append(file_menu, "Save As…",        "app.save-as");
     g_menu_append(file_menu, "Close Tab",       "app.close-tab");
 
     GMenu *edit_menu = g_menu_new();
-    g_menu_append(edit_menu, "Settings…",       "app.settings");
+    g_menu_append(edit_menu, "Find…",              "app.find");
+    g_menu_append(edit_menu, "Find and Replace…", "app.find-replace");
+    g_menu_append(edit_menu, "Settings…",         "app.settings");
 
     GMenu *view_menu = g_menu_new();
     g_menu_append(view_menu, "File Browser",    "app.toggle-files");
@@ -737,6 +949,62 @@ static GMenuModel *build_menubar(void)
     return G_MENU_MODEL(menubar);
 }
 
+/* ── Window close guard ────────────────────────────────────────────── */
+
+static void on_window_close_response(GObject *source, GAsyncResult *result,
+                                      gpointer data)
+{
+    GtkAlertDialog *dlg = GTK_ALERT_DIALOG(source);
+    EdApp *app = data;
+    int choice = gtk_alert_dialog_choose_finish(dlg, result, NULL);
+
+    if (choice == 0) {
+        /* Save All — save each modified tab */
+        for (guint i = 0; i < app->tabs->len; i++) {
+            TabInfo *t = g_ptr_array_index(app->tabs, i);
+            if (t->modified && t->filepath) {
+                int pg = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), t->page_widget);
+                if (pg >= 0) gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), pg);
+                save_current_tab(app);
+            }
+        }
+        gtk_window_destroy(GTK_WINDOW(app->window));
+    } else if (choice == 1) {
+        /* Discard All */
+        gtk_window_destroy(GTK_WINDOW(app->window));
+    }
+    /* Cancel: do nothing */
+}
+
+static gboolean on_window_close_request(GtkWindow *win G_GNUC_UNUSED,
+                                         gpointer data)
+{
+    EdApp *app = data;
+
+    /* check if any tabs have unsaved changes */
+    int unsaved = 0;
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        if (t->modified) unsaved++;
+    }
+    if (unsaved == 0) return FALSE; /* allow close */
+
+    char *msg = g_strdup_printf("You have %d unsaved file%s.",
+                                 unsaved, unsaved > 1 ? "s" : "");
+    GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", msg);
+    g_free(msg);
+    gtk_alert_dialog_set_detail(dlg, "Do you want to save before closing?");
+    const char *buttons[] = { "Save All", "Discard All", "Cancel", NULL };
+    gtk_alert_dialog_set_buttons(dlg, buttons);
+    gtk_alert_dialog_set_cancel_button(dlg, 2);
+    gtk_alert_dialog_set_default_button(dlg, 0);
+
+    gtk_alert_dialog_choose(dlg, GTK_WINDOW(app->window), NULL,
+                             on_window_close_response, app);
+    g_object_unref(dlg);
+    return TRUE; /* block close until dialog answered */
+}
+
 /* ── Activate ──────────────────────────────────────────────────────── */
 
 static void activate(GtkApplication *gtkapp, gpointer data)
@@ -756,6 +1024,8 @@ static void activate(GtkApplication *gtkapp, gpointer data)
         GTK_APPLICATION_WINDOW(app->window), TRUE);
     gtk_window_set_title(GTK_WINDOW(app->window), "ed");
     gtk_window_set_default_size(GTK_WINDOW(app->window), 1200, 800);
+    g_signal_connect(app->window, "close-request",
+                     G_CALLBACK(on_window_close_request), app);
 
     /* key controller — capture phase */
     GtkEventController *key_ctrl = gtk_event_controller_key_new();
@@ -776,7 +1046,7 @@ static void activate(GtkApplication *gtkapp, gpointer data)
 
     /* inner paned: editor (top) | terminal (bottom) */
     app->inner_paned = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
-    gtk_paned_set_start_child(GTK_PANED(app->inner_paned), app->notebook);
+    gtk_paned_set_start_child(GTK_PANED(app->inner_paned), app->editor_overlay);
     gtk_paned_set_end_child(GTK_PANED(app->inner_paned), app->term_box);
     gtk_paned_set_resize_start_child(GTK_PANED(app->inner_paned), TRUE);
     gtk_paned_set_resize_end_child(GTK_PANED(app->inner_paned), FALSE);
@@ -838,6 +1108,7 @@ int main(int argc, char *argv[])
 
     for (guint i = 0; i < app.tabs->len; i++) {
         TabInfo *t = g_ptr_array_index(app.tabs, i);
+        g_clear_object(&t->search_ctx);
         g_free(t->filepath);
         g_free(t);
     }
@@ -858,6 +1129,9 @@ int main(int argc, char *argv[])
     g_free(app.browser_font);
     g_free(app.terminal_font);
     g_free(app.style_scheme);
+    g_clear_object(&app.search_settings);
+    g_clear_object(&app.context_item);
+    g_free(app.context_parent_dir);
     g_object_unref(gtkapp);
 
     return status;

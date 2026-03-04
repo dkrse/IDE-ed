@@ -17,13 +17,14 @@ make clean    # remove build directory
 ### Architecture
 - `EdApp` struct holds all application state (defined in `src/ed.h`)
 - `src/ed.h` — shared header (types, forward declarations)
-- `src/ui.c` — CSS (light theme), menubar, key bindings, settings dialog, activate, main
-- `src/editor.c` — tabs, file I/O, GtkSourceView, font/line-number/line-height settings
-- `src/file_browser.c` — EdFileItem GObject, GtkTreeListModel, local/remote populate, inotify auto-refresh
+- `src/ui.c` — CSS (light theme), menubar, key bindings, settings dialog, search bar UI, status bar, activate, main
+- `src/editor.c` — tabs, file I/O, GtkSourceView, search/replace logic, Save As, unsaved changes dialog
+- `src/file_browser.c` — EdFileItem GObject, GtkTreeListModel, local/remote populate, inotify, CRUD, drag & drop
 - `src/terminal.c` — tabbed VTE terminals, spawn shell, child-exited handler
 - `src/ssh.c` — SSH dialog (with password), ControlMaster, SSH_ASKPASS, spawn_ssh_session, async SSH
 - `src/indenter.c` — EdIndenter GtkSourceIndenter (smart auto-indent)
-- See `docs/architecture.md` for layout and SSH flow
+- See `docs/architecture.md` for layout, widget hierarchy, and SSH flow
+- See `docs/diagrams.md` for mermaid diagrams of all major subsystems
 
 ### Conventions
 - GTK4 API (not GTK3) — use `gtk_*` 4.x functions
@@ -31,15 +32,26 @@ make clean    # remove build directory
 - Suppress unused params with `G_GNUC_UNUSED`
 - Theme: light (white backgrounds, dark text)
 - SSH: ControlMaster multiplexing, password via SSH_ASKPASS (no terminal interaction)
+- **No `system()` calls** — all external processes spawned via `g_spawn_async`/`g_spawn_sync` with argv arrays
+- **Shell quoting** — use `g_shell_quote()` for all user-supplied paths/identifiers in remote commands
+- **Secure temp files** — use `g_mkstemp()` + `fchmod()`, never predictable paths
+- **Tab identity** — find `TabInfo` by `page_widget` pointer (GtkOverlay wrapping scrolled window), not array index, to survive tab reordering
 - File browser: `GtkListView` + `GtkTreeListModel` + `EdFileItem` GObject, single-click/Enter to open
 - Editor: `GtkSourceView` with line numbers, `gutterrenderer` CSS node for gutter font, line height via `pixels_above/below_lines`
 - Settings: `GtkFontDialogButton` for system font selection (GTK 4.14+)
 - File browser auto-refresh: inotify (`sys/inotify.h`) + `g_unix_fd_add` + debounce, skipped for SSH
+- File browser CRUD: right-click context menu (New File, New Folder, Rename, Delete), works locally and over SSH
+- Drag & drop: internal move (GtkDragSource/GtkDropTarget per row in factory bind/unbind), external copy (GdkFileList)
+- Search: shared `GtkSourceSearchSettings`, lazy per-tab `GtkSourceSearchContext`, `GtkRevealer` overlay
+- Scrollbar match marks: `GtkDrawingArea` overlay per tab with cairo yellow ticks
+- Unsaved changes: `GtkAlertDialog` on tab close (Save/Discard/Cancel) and window close (Save All/Discard All/Cancel)
+- Save As: `GtkFileDialog` save dialog, auto-triggered for untitled tabs on Ctrl+S
 - Smart indent: `EdIndenter` implements `GtkSourceIndenter` interface
 
 ### Key Files
 - `src/ed.h` — shared header
 - `src/ui.c` — main entry point, CSS, menubar, key bindings, settings
 - `Makefile` — build system
-- `docs/architecture.md` — layout, SSH flow, structure
+- `docs/architecture.md` — layout, widget hierarchy, SSH flow, structure
+- `docs/diagrams.md` — mermaid diagrams (overview, data flow, tab lifecycle, search, SSH, DnD)
 - `docs/changelog.md` — version history
