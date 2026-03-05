@@ -368,7 +368,7 @@ graph TD
 - **Mmap virtual viewer** — files >50 MB via mmap + windowed 500-line viewport
 - **Incremental highlighting** — deferred for large files (>10 MB)
 - **Unsaved changes guard** — GtkAlertDialog on tab close and window close
-- **Save As** — GtkFileDialog for untitled or explicit Ctrl+Shift+S
+- **Save As** — GtkFileChooserDialog for untitled or explicit Ctrl+Shift+S
 - **Find & Replace** — GtkRevealer overlay with search/replace entries, async forward/backward
 - **Global search** — grep across files in background thread, clickable results panel
 - **Scrollbar match marks** — GtkDrawingArea overlay with cairo yellow ticks, cached match lines (O(1) draw)
@@ -388,4 +388,11 @@ graph TD
 - **Markdown preview** — WebKitGTK 6.0 via `dlopen` (optional runtime dependency), KaTeX for math formulas, mermaid.js for diagrams
 - **Markdown fallback** — basic regex-based MD→HTML converter when libcmark is not installed
 - **Markdown debounce** — 500ms debounced live preview updates on buffer changes
+- **Markdown tab icon** — eye icon button in tab label for `.md` files to toggle preview
 - **Dynamic library loading** — `dlopen`/`dlsym` for WebKitGTK and libcmark avoids compile-time dependencies
+- **Fast file dialogs** — `GtkFileChooserDialog` (deprecated but instant) instead of portal-based `GtkFileDialog`
+- **SSH remote directory opening** — custom dialog with path entry and `test -d` verification
+- **SSH directory load queue** — max 4 concurrent SSH directory listings to avoid channel exhaustion
+- **SSH ControlPersist** — `ControlPersist=yes` for reliable ControlMaster connections
+- **Panel visibility** — show/hide file browser and terminal via Settings, persisted in `[view]` section
+- **Layout persistence** — window size and paned positions saved/restored via `[layout]` in `session.ini`

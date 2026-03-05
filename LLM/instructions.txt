@@ -424,3 +424,23 @@ oprav tier na vrstvu alebo nieco vhodne pre slovensky jazyk;
 - stale nic, neotvori sa ani biela stranka, analyzuj problem hlbsie;
 
 - aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md;
+
+-- ver. 1.2
+
+- pozri sa na otvaranie dialogovaho okna - otvaranie suborov, otvaranie adresarov - je pomale, preco?
+
+- stale je to pomale, nemoze to byt rychlejsie? dialogove okna - subor/adresar;
+
+- ak je pripojenie ssh, treba mat moznost aj otvorit adresar na ssh;
+
+- dobre, len tam musia byt len tie subory adresare ktore su v danom priecinku, ktory bol vybrany, lebo teraz su tam aj tie predchadzajuce s ssh;
+
+- skoro dobre, ale, niektore adresare vyzeraju byt prazdne, aj ked nie su;
+
+- pridaj nejaku graficku znacku na zobrazenie preview pre markdown;
+
+- do settings pridaj skryt/zobrazit terminal, file browser;
+
+- nech si zapamata  velkosti a polohy terminalu, file browsera, okna po zatvoreni;
+
+- analyzuj aplikaciu a urob: aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md, docs/price.md;

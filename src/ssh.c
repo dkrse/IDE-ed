@@ -227,6 +227,7 @@ static void ssh_establish_master(EdApp *app, const char *password)
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", ctl_opt,
         "-o", "ServerAliveInterval=30",
+        "-o", "ControlPersist=yes",
         "-p", port_str,
         userhost, NULL
     };

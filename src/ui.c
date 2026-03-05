@@ -492,10 +492,6 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     if (!(state & GDK_CONTROL_MASK))
         return FALSE;
 
-    g_printerr("KEY: Ctrl+0x%x (%s) shift=%d\n", keyval,
-               gdk_keyval_name(keyval) ? gdk_keyval_name(keyval) : "?",
-               !!(state & GDK_SHIFT_MASK));
-
     switch (keyval) {
     case GDK_KEY_s:
     case GDK_KEY_S:
@@ -600,6 +596,8 @@ typedef struct {
     GtkWidget *theme_dropdown;
     GtkWidget *debounce_spin;
     GtkWidget *dark_mode_check;
+    GtkWidget *show_browser_check;
+    GtkWidget *show_terminal_check;
     const char *const *scheme_ids;
 } SettingsDialog;
 
@@ -649,6 +647,14 @@ static void on_settings_apply(GtkButton *btn G_GNUC_UNUSED, gpointer data)
         g_free(app->style_scheme);
         app->style_scheme = g_strdup(sd->scheme_ids[sel]);
     }
+
+    /* toggle panel visibility */
+    gboolean show_browser = gtk_check_button_get_active(
+        GTK_CHECK_BUTTON(sd->show_browser_check));
+    gboolean show_terminal = gtk_check_button_get_active(
+        GTK_CHECK_BUTTON(sd->show_terminal_check));
+    gtk_widget_set_visible(app->file_panel, show_browser);
+    gtk_widget_set_visible(app->term_box, show_terminal);
 
     if (theme_changed)
         load_css(app->dark_mode);
@@ -777,6 +783,17 @@ void show_settings_dialog(EdApp *app)
     gtk_box_append(GTK_BOX(db_box), sd->debounce_spin);
     gtk_box_append(GTK_BOX(vbox), db_box);
 
+    /* panel visibility */
+    sd->show_browser_check = gtk_check_button_new_with_label("Show file browser");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(sd->show_browser_check),
+                                gtk_widget_get_visible(app->file_panel));
+    gtk_box_append(GTK_BOX(vbox), sd->show_browser_check);
+
+    sd->show_terminal_check = gtk_check_button_new_with_label("Show terminal");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(sd->show_terminal_check),
+                                gtk_widget_get_visible(app->term_box));
+    gtk_box_append(GTK_BOX(vbox), sd->show_terminal_check);
+
     /* dark mode toggle */
     sd->dark_mode_check = gtk_check_button_new_with_label("Dark mode");
     gtk_check_button_set_active(GTK_CHECK_BUTTON(sd->dark_mode_check),
@@ -848,44 +865,126 @@ static void on_action_open_file(GSimpleAction *action G_GNUC_UNUSED,
         open_file_dialog(app);
 }
 
-static void on_action_open_dir_finish(GObject *source, GAsyncResult *result,
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static void on_open_dir_response(GtkDialog *dialog, int response, gpointer data)
+{
+    EdApp *app = data;
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
+        GFile *folder = gtk_file_chooser_get_file(chooser);
+        if (folder) {
+            char *path = g_file_get_path(folder);
+            if (path) {
+                if (chdir(path) == 0) {
+                    refresh_file_browser(app);
+                    char *q_path = g_shell_quote(path);
+                    char *cmd = g_strdup_printf("cd %s\n", q_path);
+                    g_free(q_path);
+                    VteTerminal *cterm = get_current_terminal(app);
+                    if (cterm)
+                        vte_terminal_feed_child(cterm, cmd, -1);
+                    g_free(cmd);
+                }
+                g_free(path);
+            }
+            g_object_unref(folder);
+        }
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
+/* ── SSH remote directory dialog ───────────────────────────────────── */
+
+static void on_ssh_open_dir_response(GtkDialog *dialog, int response,
                                       gpointer data)
 {
     EdApp *app = data;
-    GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
-    GFile *folder = gtk_file_dialog_select_folder_finish(dialog, result, NULL);
-    if (folder) {
-        char *path = g_file_get_path(folder);
-        if (path) {
-            if (chdir(path) == 0) {
-                refresh_file_browser(app);
-                /* sync terminal to new directory */
-                char *q_path = g_shell_quote(path);
-                char *cmd = g_strdup_printf("cd %s\n", q_path);
-                g_free(q_path);
-                VteTerminal *cterm = get_current_terminal(app);
-                if (cterm)
-                    vte_terminal_feed_child(cterm, cmd, -1);
-                g_free(cmd);
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GtkWidget *entry = g_object_get_data(G_OBJECT(dialog), "path-entry");
+        const char *path = gtk_editable_get_text(GTK_EDITABLE(entry));
+        if (path && path[0]) {
+            /* verify directory exists on remote */
+            char *q = g_shell_quote(path);
+            char *cmd = g_strdup_printf("test -d %s && echo OK", q);
+            char *out = ssh_run(app, cmd);
+            g_free(cmd);
+            g_free(q);
+            if (out && g_str_has_prefix(out, "OK")) {
+                /* clear existing entries and populate with new remote dir */
+                g_list_store_remove_all(app->file_store);
+                populate_file_store_remote(app, path, app->file_store);
+                gtk_label_set_text(GTK_LABEL(app->file_header_label),
+                                   path);
             }
-            g_free(path);
+            g_free(out);
         }
-        g_object_unref(folder);
     }
+    gtk_window_destroy(GTK_WINDOW(dialog));
 }
 
+static void on_ssh_dir_entry_activate(GtkEntry *entry G_GNUC_UNUSED,
+                                       gpointer data)
+{
+    GtkDialog *dialog = GTK_DIALOG(data);
+    gtk_dialog_response(dialog, GTK_RESPONSE_ACCEPT);
+}
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 static void on_action_open_dir(GSimpleAction *action G_GNUC_UNUSED,
                                GVariant *param G_GNUC_UNUSED, gpointer data)
 {
     EdApp *app = data;
-    if (app->ssh_connected) return;
 
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Open Directory");
-    gtk_file_dialog_select_folder(dialog, GTK_WINDOW(app->window), NULL,
-                                  on_action_open_dir_finish, app);
-    g_object_unref(dialog);
+    if (app->ssh_connected) {
+        /* SSH: simple path entry dialog */
+        GtkWidget *dialog = gtk_dialog_new_with_buttons(
+            "Open Remote Directory", GTK_WINDOW(app->window),
+            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+            "_Cancel", GTK_RESPONSE_CANCEL,
+            "_Open", GTK_RESPONSE_ACCEPT,
+            NULL);
+        gtk_window_set_default_size(GTK_WINDOW(dialog), 500, -1);
+
+        GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+        gtk_box_set_spacing(GTK_BOX(content), 8);
+
+        GtkWidget *label = gtk_label_new("Remote directory path:");
+        gtk_widget_set_halign(label, GTK_ALIGN_START);
+        gtk_widget_set_margin_start(label, 12);
+        gtk_widget_set_margin_top(label, 8);
+        gtk_box_append(GTK_BOX(content), label);
+
+        GtkWidget *entry = gtk_entry_new();
+        gtk_editable_set_text(GTK_EDITABLE(entry), "/home");
+        gtk_widget_set_margin_start(entry, 12);
+        gtk_widget_set_margin_end(entry, 12);
+        gtk_widget_set_margin_bottom(entry, 8);
+        gtk_box_append(GTK_BOX(content), entry);
+
+        g_object_set_data(G_OBJECT(dialog), "path-entry", entry);
+        g_signal_connect(entry, "activate",
+                         G_CALLBACK(on_ssh_dir_entry_activate), dialog);
+        g_signal_connect(dialog, "response",
+                         G_CALLBACK(on_ssh_open_dir_response), app);
+
+        gtk_window_present(GTK_WINDOW(dialog));
+        gtk_widget_grab_focus(entry);
+        return;
+    }
+
+    GtkWidget *dialog = gtk_file_chooser_dialog_new(
+        "Open Directory", GTK_WINDOW(app->window),
+        GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
+        "_Cancel", GTK_RESPONSE_CANCEL,
+        "_Open", GTK_RESPONSE_ACCEPT,
+        NULL);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 800, 500);
+    g_signal_connect(dialog, "response",
+                     G_CALLBACK(on_open_dir_response), app);
+    gtk_window_present(GTK_WINDOW(dialog));
 }
+G_GNUC_END_IGNORE_DEPRECATIONS
 
 static void on_action_save(GSimpleAction *action G_GNUC_UNUSED,
                            GVariant *param G_GNUC_UNUSED, gpointer data)
@@ -1171,6 +1270,16 @@ static void save_session(EdApp *app)
     int current = gtk_notebook_get_current_page(GTK_NOTEBOOK(app->notebook));
     g_key_file_set_integer(kf, "session", "active", current);
 
+    /* save window geometry and paned positions */
+    g_key_file_set_integer(kf, "layout", "window-width",
+                            gtk_widget_get_width(app->window));
+    g_key_file_set_integer(kf, "layout", "window-height",
+                            gtk_widget_get_height(app->window));
+    g_key_file_set_integer(kf, "layout", "outer-paned",
+                            gtk_paned_get_position(GTK_PANED(app->outer_paned)));
+    g_key_file_set_integer(kf, "layout", "inner-paned",
+                            gtk_paned_get_position(GTK_PANED(app->inner_paned)));
+
     char *path = session_path();
     g_key_file_save_to_file(kf, path, NULL);
     g_free(path);
@@ -1227,6 +1336,24 @@ static void restore_session(EdApp *app)
     int pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(app->notebook));
     if (active >= 0 && active < pages)
         gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), active);
+
+    /* restore window geometry and paned positions */
+    if (g_key_file_has_key(kf, "layout", "window-width", NULL)) {
+        int w = g_key_file_get_integer(kf, "layout", "window-width", NULL);
+        int h = g_key_file_get_integer(kf, "layout", "window-height", NULL);
+        if (w > 100 && h > 100)
+            gtk_window_set_default_size(GTK_WINDOW(app->window), w, h);
+    }
+    if (g_key_file_has_key(kf, "layout", "outer-paned", NULL)) {
+        int pos = g_key_file_get_integer(kf, "layout", "outer-paned", NULL);
+        if (pos > 0)
+            gtk_paned_set_position(GTK_PANED(app->outer_paned), pos);
+    }
+    if (g_key_file_has_key(kf, "layout", "inner-paned", NULL)) {
+        int pos = g_key_file_get_integer(kf, "layout", "inner-paned", NULL);
+        if (pos > 0)
+            gtk_paned_set_position(GTK_PANED(app->inner_paned), pos);
+    }
 
     g_key_file_free(kf);
 }
@@ -1315,6 +1442,10 @@ static void save_settings(EdApp *app)
     g_key_file_set_integer(kf, "terminal", "font-size",  app->terminal_font_size);
     g_key_file_set_integer(kf, "browser", "debounce-ms", app->debounce_ms);
     g_key_file_set_boolean(kf, "editor", "dark-mode", app->dark_mode);
+    g_key_file_set_boolean(kf, "view", "show-browser",
+                            gtk_widget_get_visible(app->file_panel));
+    g_key_file_set_boolean(kf, "view", "show-terminal",
+                            gtk_widget_get_visible(app->term_box));
 
     char *path = settings_path();
     g_key_file_save_to_file(kf, path, NULL);
@@ -1356,6 +1487,10 @@ static void load_settings(EdApp *app)
     }
     if (g_key_file_has_key(kf, "editor", "dark-mode", NULL))
         app->dark_mode = g_key_file_get_boolean(kf, "editor", "dark-mode", NULL);
+    if (g_key_file_has_key(kf, "view", "show-browser", NULL))
+        app->show_browser = g_key_file_get_boolean(kf, "view", "show-browser", NULL);
+    if (g_key_file_has_key(kf, "view", "show-terminal", NULL))
+        app->show_terminal = g_key_file_get_boolean(kf, "view", "show-terminal", NULL);
 
     g_key_file_free(kf);
 }
@@ -1439,10 +1574,13 @@ static void activate(GtkApplication *gtkapp, gpointer data)
     apply_editor_settings(app);
     apply_browser_font(app);
     apply_terminal_font(app);
+    gtk_widget_set_visible(app->file_panel, app->show_browser);
+    gtk_widget_set_visible(app->term_box, app->show_terminal);
 
     update_statusbar(app);
     restore_session(app);
     gtk_window_present(GTK_WINDOW(app->window));
+
 }
 
 /* ── Main ──────────────────────────────────────────────────────────── */
@@ -1466,6 +1604,8 @@ int main(int argc, char *argv[])
     app.show_line_numbers = TRUE;
     app.line_number_font_size = 11;
     app.line_height = 1.2;
+    app.show_browser = TRUE;
+    app.show_terminal = TRUE;
     app.style_scheme = g_strdup("classic");
     load_settings(&app);
 

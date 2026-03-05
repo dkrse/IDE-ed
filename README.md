@@ -46,9 +46,10 @@ A lightweight GTK4 IDE with SSH remote editing, dark/light theme, git integratio
 - **File browser CRUD** — right-click context menu: New File, New Folder, Rename, Delete
 - **Drag & drop** — drag files/folders within browser to move; drop from external file manager to copy (no-overwrite)
 - **Tabbed terminals** — multiple VTE terminals with add/close
-- **SSH remote editing** — browse, open, save files on remote servers; all CRUD and drag & drop work over SSH; batched mtime polling auto-reloads changed files; connection progress feedback
+- **SSH remote editing** — browse, open, save files on remote servers; open remote directories; all CRUD and drag & drop work over SSH; batched mtime polling auto-reloads changed files; connection progress feedback; queued directory loading (max 4 concurrent)
 - **Large file support** — streamed loading (64 KB chunks), mmap virtual viewer for files >50 MB with windowed scrolling
-- **Settings dialog** — system font chooser, line height, line numbers, style scheme, dark mode toggle, debounce interval; **persisted** to `~/.config/ed/settings.ini`
+- **Settings dialog** — system font chooser, line height, line numbers, style scheme, dark mode toggle, debounce interval, panel visibility (show/hide file browser & terminal); **persisted** to `~/.config/ed/settings.ini`
+- **Layout persistence** — window size and panel positions remembered across restarts
 - **Markdown preview** — Ctrl+M toggles live preview for `.md` files; KaTeX math formulas (`$...$`, `$$...$$`), mermaid.js diagrams; WebKitGTK 6.0 loaded at runtime (optional); basic fallback when libcmark is absent
 - **SSH connection bookmarks** — saved connections (without password) selectable from dropdown in SSH dialog; auto-saves new connections
 - **Dark / Light theme** — One Dark-inspired dark theme, live toggle in Settings
@@ -105,6 +106,7 @@ make
 2. Select a saved connection or enter host, port, username, and password
 3. New connections are automatically saved (without password) for reuse
 4. Connection progress shown in file browser header ("Connecting...")
-4. File browser shows remote files, editor reads/saves remotely, terminal connects via SSH
+5. File browser shows remote files, editor reads/saves remotely, terminal connects via SSH
+6. Use **File → Open Directory** to navigate to a different remote path
 
 All operations use SSH ControlMaster — one authentication for everything.

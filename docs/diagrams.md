@@ -397,6 +397,32 @@ graph TD
     end
 ```
 
+## SSH Directory Load Queue
+
+```mermaid
+graph TD
+    Expand["User expands remote directory"]
+    Queue{"ssh_dir_active < 4?"}
+    Expand --> Queue
+    Queue -->|Yes| Run["ssh_run_async(ls -1paL)<br/>ssh_dir_active++"]
+    Queue -->|No| Enqueue["g_queue_push_tail(job)"]
+    Run --> Finish["on_queued_remote_dir_finish()<br/>ssh_dir_active--"]
+    Finish --> Next["ssh_dir_run_next()<br/>pop from queue, run"]
+    Next --> Run
+```
+
+## Layout Persistence
+
+```mermaid
+graph LR
+    Close["Window Close"] -->|save_session| Layout["session.ini [layout]<br/>window-width, window-height<br/>outer-paned, inner-paned"]
+    Startup["activate()"] -->|restore_session| Layout
+    Layout --> Apply["gtk_window_set_default_size<br/>gtk_paned_set_position"]
+
+    Settings["Settings Dialog<br/>Apply"] -->|save_settings| View["settings.ini [view]<br/>show-browser, show-terminal"]
+    View --> Visibility["gtk_widget_set_visible<br/>(file_panel, term_box)"]
+```
+
 ## SSH Connection Bookmarks
 
 ```mermaid

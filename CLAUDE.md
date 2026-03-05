@@ -29,7 +29,7 @@ make clean    # remove build directory
 
 ### Conventions
 - GTK4 API (not GTK3) — use `gtk_*` 4.x functions
-- GTK 4.14 minimum — use `GtkFileDialog`, `gtk_css_provider_load_from_string`, `GtkListView`/`GtkTreeListModel`
+- GTK 4.14 minimum — use `GtkFileChooserDialog` (fast, no portal), `gtk_css_provider_load_from_string`, `GtkListView`/`GtkTreeListModel`
 - Suppress unused params with `G_GNUC_UNUSED`
 - Theme: light/dark with CSS variants, toggled in Settings
 - SSH: ControlMaster multiplexing, password via SSH_ASKPASS (no terminal interaction)
@@ -57,7 +57,7 @@ make clean    # remove build directory
 - Undo/Redo: GTK4 native `gtk_text_buffer_undo/redo`, Ctrl+Z / Ctrl+Shift+Z
 - External drop: no-overwrite policy (local `G_FILE_COPY_NONE`, SSH `test -e` check)
 - Unsaved changes: `GtkAlertDialog` on tab close (Save/Discard/Cancel) and window close (Save All/Discard All/Cancel)
-- Save As: `GtkFileDialog` save dialog, auto-triggered for untitled tabs on Ctrl+S
+- Save As: `GtkFileChooserDialog` save dialog, auto-triggered for untitled tabs on Ctrl+S
 - Smart indent: `EdIndenter` implements `GtkSourceIndenter` interface
 - Word completion: `GtkSourceCompletionWords` shared provider across all tabs
 - Git status: async `git status --porcelain`, colored labels in file browser
@@ -65,6 +65,12 @@ make clean    # remove build directory
 - Dark theme: CSS_DARK / CSS_LIGHT macros, `load_css(dark)`, persisted dark_mode in settings
 - Markdown preview: `dlopen`/`dlsym` for WebKitGTK 6.0 and libcmark (optional runtime deps), Ctrl+M toggle, GtkPaned split, 500ms debounce, KaTeX + mermaid.js CDN, HW accel disabled
 - SSH bookmarks: connections saved to `~/.config/ed/connections.ini` via GKeyFile, dropdown in SSH dialog, auto-fill, delete
+- SSH remote dir open: custom dialog with path entry, `test -d` verification, clears old entries before populate
+- SSH dir load queue: max 4 concurrent SSH directory listings (`MAX_SSH_DIR_CONCURRENT`), prevents channel exhaustion
+- SSH ControlPersist: `ControlPersist=yes` in master argv for reliability
+- Fast file dialogs: `GtkFileChooserDialog` (deprecated but instant) replaces portal-based `GtkFileDialog`
+- Panel visibility: show/hide file browser and terminal in Settings, persisted in `[view]` section of `settings.ini`
+- Layout persistence: window size and paned positions saved to `[layout]` in `session.ini`, restored on startup
 - Streamed file loading: 64 KB chunks for local and SSH files
 - Mmap virtual viewer: files >50 MB via mmap + windowed 500-line viewport
 - Incremental highlighting: deferred for files >10 MB

@@ -130,6 +130,8 @@ typedef struct {
     double line_height;
     char *style_scheme;
     gboolean dark_mode;
+    gboolean show_browser;      /* persisted panel visibility */
+    gboolean show_terminal;
 
     /* tabs */
     GPtrArray *tabs;

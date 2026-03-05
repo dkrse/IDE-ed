@@ -3,6 +3,21 @@
 #include <glib-unix.h>
 #include <sys/inotify.h>
 
+/* ── SSH directory load queue (max concurrent) ─────────────────────── */
+#define MAX_SSH_DIR_CONCURRENT 4
+static int ssh_dir_active = 0;
+static GQueue ssh_dir_queue = G_QUEUE_INIT;
+
+typedef struct {
+    EdApp *app;
+    EdFileItem *item; /* ref held */
+    char *remote_cmd;
+} SshDirJob;
+
+static void ssh_dir_run_next(void);
+static void on_queued_remote_dir_finish(GObject *source, GAsyncResult *result,
+                                         gpointer data);
+
 /* ── EdFileItem GObject implementation ─────────────────────────────── */
 
 G_DEFINE_TYPE(EdFileItem, ed_file_item, G_TYPE_OBJECT)
@@ -221,6 +236,36 @@ out:
     g_free(ctx);
 }
 
+/* ── Queued SSH directory finish callback ──────────────────────────── */
+
+static void on_queued_remote_dir_finish(GObject *source, GAsyncResult *result,
+                                         gpointer data)
+{
+    ssh_dir_active--;
+    /* delegate to original handler */
+    on_remote_dir_finish(source, result, data);
+    /* run next queued job */
+    ssh_dir_run_next();
+}
+
+static void ssh_dir_run_next(void)
+{
+    while (ssh_dir_active < MAX_SSH_DIR_CONCURRENT &&
+           !g_queue_is_empty(&ssh_dir_queue)) {
+        SshDirJob *job = g_queue_pop_head(&ssh_dir_queue);
+
+        AsyncDirCtx *ctx = g_new0(AsyncDirCtx, 1);
+        ctx->app = job->app;
+        ctx->item = job->item; /* transfer ref */
+
+        ssh_dir_active++;
+        ssh_run_async(job->app, job->remote_cmd,
+                      on_queued_remote_dir_finish, ctx);
+        g_free(job->remote_cmd);
+        g_free(job);
+    }
+}
+
 /* Create children model callback for GtkTreeListModel */
 static GListModel *create_children_model(gpointer item_ptr, gpointer data)
 {
@@ -241,16 +286,17 @@ static GListModel *create_children_model(gpointer item_ptr, gpointer data)
             g_list_store_append(item->children, ph);
             g_object_unref(ph);
 
-            AsyncDirCtx *ctx = g_new0(AsyncDirCtx, 1);
-            ctx->app = app;
-            ctx->item = g_object_ref(item);
-
             char *q_path = g_shell_quote(item->path);
             char *remote_cmd = g_strdup_printf(
-                "cd %s && pwd && echo '---' && ls -1pA", q_path);
+                "cd %s && pwd && echo '---' && ls -1pA 2>/dev/null", q_path);
             g_free(q_path);
-            ssh_run_async(app, remote_cmd, on_remote_dir_finish, ctx);
-            g_free(remote_cmd);
+
+            SshDirJob *job = g_new0(SshDirJob, 1);
+            job->app = app;
+            job->item = g_object_ref(item);
+            job->remote_cmd = remote_cmd;
+            g_queue_push_tail(&ssh_dir_queue, job);
+            ssh_dir_run_next();
         } else {
             populate_file_store(app, item->path, item->children);
         }

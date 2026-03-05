@@ -4,65 +4,74 @@
 
 | Metrika | Hodnota |
 |---------|---------|
-| Zdrojový kód | ~6 400 riadkov C (+ 200 riadkov header) |
-| Dokumentácia | ~850 riadkov (architecture, changelog, diagrams, README, CLAUDE.md) |
-| Počet modulov | 7 (ui, editor, file_browser, terminal, ssh, indenter, header) |
-| **Odhadovaná cena (freelance)** | **4 000 – 7 000 €** |
-| **Odhadovaná cena (agentúra)** | **10 000 – 18 000 €** |
+| Zdrojový kód | ~6 810 riadkov C (+ 257 riadkov header) |
+| Dokumentácia | ~1 500 riadkov (architecture, changelog, diagrams, README, CLAUDE.md, price.md) |
+| Počet modulov | 8 (ui, editor, file_browser, terminal, ssh, indenter, markdown, header) |
+| **Odhadovaná cena (freelance)** | **5 000 – 8 000 €** |
+| **Odhadovaná cena (agentúra)** | **12 000 – 20 000 €** |
 
 ## Rozpis podľa modulov
 
-### 1. Editor — editor.c (1 205 riadkov)
-**Odhad: 800 – 1 400 €**
+### 1. Editor — editor.c (1 886 riadkov)
+**Odhad: 1 000 – 1 800 €**
 
 - Tabbed editor s GtkSourceView (syntax highlighting, line numbers, style schemes)
-- File I/O (lokálne + SSH async čítanie/zápis)
+- File I/O (lokálne + SSH async čítanie/zápis, streamed 64KB chunks)
 - Find & Replace s GtkSourceSearchContext (async forward/backward, match count)
 - Scrollbar match marks (GtkDrawingArea + cairo, cached match positions)
-- Save As (GtkFileDialog), unsaved changes guard (per-tab + window-close)
+- Save As (GtkFileChooserDialog), unsaved changes guard (per-tab + window-close)
 - GFileMonitor (lokálne), SSH mtime polling (batched stat)
+- Global search (grep across files, GTask background)
+- Split view (GtkPaned, shared buffer)
+- Word completion (GtkSourceCompletionWords)
+- Mmap virtual viewer (>50 MB files)
+- Markdown preview tab icon
 - Undo/Redo (natívne GTK4)
 
 **Prečo relatívne lacné:** GtkSourceView robí ťažkú prácu (highlighting, search context, undo). Väčšina kódu je "lepidlo" — prepojenie widgetov, signal handling, async callbacky. Žiadna vlastná implementácia editora, parsera, ani syntax engine.
 
-### 2. File Browser — file_browser.c (1 377 riadkov)
-**Odhad: 1 000 – 1 800 €**
+### 2. File Browser — file_browser.c (1 604 riadkov)
+**Odhad: 1 200 – 2 000 €**
 
 - EdFileItem GObject s lazy loading
 - GtkTreeListModel + GtkListView + factory bind/unbind
 - Lokálne populate + inotify auto-refresh s debounce
-- Remote populate (async SSH ls)
+- Remote populate (async SSH ls) + SSH directory load queue (max 4 concurrent)
 - CRUD kontext menu (New File, New Folder, Rename, Delete) — lokálne aj SSH
 - Drag & drop — interný move (GtkDragSource/DropTarget per row) + externý copy (GdkFileList)
 - Targeted directory refresh (refresh_dir_by_path)
 - No-overwrite politika pre externý drop
+- Git status colors (async git status --porcelain)
 
 **Prečo najdrahší modul:** GtkTreeListModel s lazy loading je komplexné API. DnD vyžaduje ref-counting, factory lifecycle management. CRUD cez SSH pridáva ďalšiu vrstvu. Inotify integrácia s debounce. Najväčší modul s najväčšou povrchovou plochou pre bugy.
 
-### 3. UI — ui.c (1 359 riadkov)
-**Odhad: 800 – 1 200 €**
+### 3. UI — ui.c (1 654 riadkov)
+**Odhad: 1 000 – 1 600 €**
 
-- CSS theme (~260 riadkov — light theme, všetky widgety)
+- CSS theme (light + dark variants, všetky widgety)
 - Menubar (File, Edit, View, SSH) s GAction
-- Key bindings (Ctrl+S/O/W/T/F/H/G/Z/Tab/+/-, Escape)
-- Settings dialog (3× font chooser, line numbers, line height, theme dropdown)
-- Settings persistence (GKeyFile, ~/.config/ed/settings.ini)
+- Key bindings (Ctrl+S/O/W/T/F/H/G/Z/M/Tab/+/-/\, Escape)
+- Settings dialog (3× font chooser, line numbers, line height, theme dropdown, panel visibility)
+- Settings persistence (GKeyFile, ~/.config/ed/settings.ini, [view] section)
+- Session/layout persistence (window size, paned positions in session.ini)
 - Go-to-Line dialog
+- SSH remote directory dialog
 - Search bar UI (GtkRevealer, entry, count, nav buttons, replace row)
 - Window close guard
 - Status bar (cursor position + language)
 
 **Prečo stredné:** Veľa boilerplate kódu (gtk_box_new, gtk_grid_attach, signal connects). Settings persistence je triviálna (GKeyFile). CSS je manuálne ale jednoduché.
 
-### 4. SSH — ssh.c (458 riadkov)
-**Odhad: 600 – 1 000 €**
+### 4. SSH — ssh.c (714 riadkov)
+**Odhad: 800 – 1 400 €**
 
-- SSH dialog (host, port, user, password)
-- ControlMaster s SSH_ASKPASS (askpass script via g_mkstemp)
+- SSH dialog (host, port, user, password + saved bookmarks dropdown)
+- ControlMaster s SSH_ASKPASS (askpass script via g_mkstemp) + ControlPersist
 - Secure socket (g_mkdtemp)
 - ssh_build_argv (priame argv, bez string parsing)
 - ssh_run (sync), ssh_run_async (GSubprocess + GTask)
-- Connection polling s feedback ("Connecting...")
+- Connection polling s feedback ("Connecting...") + exponential backoff (100ms→2s)
+- Connection bookmarks (connections.ini, save/load/delete)
 - spawn_ssh_session (VTE)
 
 **Prečo relatívne drahé na počet riadkov:** SSH integrácia vyžaduje bezpečnostné znalosti (no system(), shell quoting, secure temp files, ControlMaster lifecycle). Async pattern s GTask. Debugovanie SSH problémov je časovo náročné.
@@ -84,12 +93,24 @@
 
 **Prečo najlacnejší:** VTE robí všetku prácu. Minimum vlastného kódu.
 
-### 7. Architektúra a dokumentácia
-**Odhad: 200 – 400 €**
+### 7. Markdown — markdown.c (478 riadkov)
+**Odhad: 400 – 700 €**
+
+- dlopen/dlsym pre WebKitGTK 6.0 a libcmark (voliteľné runtime závislosti)
+- basic_md_to_html() fallback konvertor (regex-based)
+- convert_mermaid_blocks() pre mermaid.js podporu
+- HTML šablóny (light/dark) s KaTeX auto-render + mermaid.js CDN
+- GtkPaned split (editor | preview), 500ms debounce
+- HW acceleration disabled (WEBKIT_DISABLE_DMABUF_RENDERER)
+
+**Prečo stredné:** dlopen/dlsym pattern je netriviálny. HTML šablóny s CDN integráciou. GPU compatibility workarounds.
+
+### 8. Architektúra a dokumentácia
+**Odhad: 300 – 500 €**
 
 - ed.h shared header s typmi a deklaráciami
 - Makefile
-- architecture.md, changelog.md, diagrams.md (mermaid), README.md
+- architecture.md, changelog.md, diagrams.md (mermaid), README.md, CLAUDE.md, price.md
 
 ## Kritické zhodnotenie — prečo NIE je to drahšie
 
@@ -98,7 +119,7 @@
 | Chýbajúca funkcia | Dopad na cenu keby existovala |
 |---|---|
 | Autocompletion / LSP | +5 000 – 15 000 € (najkomplexnejšia feature IDE) |
-| Git integrácia | +2 000 – 5 000 € |
+| Git integrácia (full: commit, diff, blame, branches) | +2 000 – 5 000 € |
 | Multi-cursor editing | +1 000 – 3 000 € |
 | Plugin/extension systém | +3 000 – 8 000 € |
 | Project management (workspace, build configs) | +2 000 – 4 000 € |
@@ -138,7 +159,7 @@
 
 | Editor | Riadky kódu | Tím | Vývoj |
 |--------|-------------|-----|-------|
-| **ed (tento)** | ~6 400 C | 1 človek + AI | ~2 dni |
+| **ed (tento)** | ~6 810 C | 1 človek + AI | ~3 dni |
 | **Mousepad** (Xfce editor) | ~15 000 C | komunita | roky |
 | **Gedit** | ~40 000 C | GNOME tím | 20 rokov |
 | **VS Code** | ~1M TypeScript | Microsoft, 100+ ľudí | 10+ rokov |
@@ -218,8 +239,8 @@ GtkSourceView používa regex-based highlighting (GtkSourceLanguage XML definíc
 
 ## Záver
 
-**Realistická trhová hodnota: 4 000 – 7 000 €** (freelance sadzba 40-60 €/hod, ~100-150 hodín práce).
+**Realistická trhová hodnota: 5 000 – 8 000 €** (freelance sadzba 40-60 €/hod, ~120-170 hodín práce).
 
-Keby to robil senior C/GTK developer od nuly bez AI, odhadujem 3-4 týždne full-time práce. S AI asistenciou to vzniklo za ~2 dni, čo dramaticky znížilo reálne náklady, ale trhová hodnota sa odvíja od výsledku, nie od času.
+Keby to robil senior C/GTK developer od nuly bez AI, odhadujem 4-5 týždňov full-time práce. S AI asistenciou to vzniklo za ~3 dni, čo dramaticky znížilo reálne náklady, ale trhová hodnota sa odvíja od výsledku, nie od času.
 
-Aplikácia je funkčný, dobre štrukturovaný editor s SSH podporou. Nie je to IDE v pravom zmysle slova — chýba autocompletion, debugging, git integrácia, projekt management. Je to "remote-capable text editor with terminal", nie konkurent VS Code.
+Aplikácia je funkčný, dobre štrukturovaný editor s SSH podporou, markdown preview, git status, a layout persistence. Nie je to IDE v pravom zmysle slova — chýba autocompletion, debugging, plná git integrácia, projekt management. Je to "remote-capable text editor with terminal", nie konkurent VS Code.

@@ -167,6 +167,15 @@ static void on_tab_close_clicked(GtkButton *btn, gpointer data G_GNUC_UNUSED)
     close_tab_with_confirm(app, tab);
 }
 
+static void on_md_preview_btn_clicked(GtkButton *btn, gpointer data)
+{
+    EdApp *app = data;
+    GtkWidget *page_w = g_object_get_data(G_OBJECT(btn), "ed-page");
+    TabInfo *tab = find_tab_by_widget(app, page_w);
+    if (tab)
+        md_toggle_preview(app, tab);
+}
+
 int add_new_tab(EdApp *app, const char *filepath)
 {
     TabInfo *tab = g_new0(TabInfo, 1);
@@ -224,6 +233,18 @@ int add_new_tab(EdApp *app, const char *filepath)
     g_free(basename);
     gtk_widget_add_css_class(tab->label, "tab-label");
     gtk_box_append(GTK_BOX(tab->label_box), tab->label);
+
+    /* markdown preview toggle button for .md files */
+    if (md_preview_available() && is_markdown_file(filepath)) {
+        GtkWidget *md_btn = gtk_button_new_from_icon_name("view-reveal-symbolic");
+        gtk_widget_add_css_class(md_btn, "flat");
+        gtk_widget_add_css_class(md_btn, "tab-close-btn");
+        gtk_widget_set_tooltip_text(md_btn, "Toggle Markdown Preview (Ctrl+M)");
+        g_object_set_data(G_OBJECT(md_btn), "ed-page", tab->page_widget);
+        g_signal_connect(md_btn, "clicked",
+                         G_CALLBACK(on_md_preview_btn_clicked), app);
+        gtk_box_append(GTK_BOX(tab->label_box), md_btn);
+    }
 
     GtkWidget *close_btn = gtk_button_new_from_icon_name("window-close-symbolic");
     gtk_widget_add_css_class(close_btn, "flat");
@@ -1278,80 +1299,105 @@ void apply_style_scheme(EdApp *app)
 
 /* ── Open file dialog (GtkFileDialog) ──────────────────────────────── */
 
-static void on_file_dialog_open_finish(GObject *source, GAsyncResult *result,
-                                       gpointer data)
+/* ── Custom fast file dialog (no portal) ──────────────────────────── */
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static void on_custom_open_response(GtkDialog *dialog, int response, gpointer data)
 {
     EdApp *app = data;
-    GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
-    GFile *file = gtk_file_dialog_open_finish(dialog, result, NULL);
-    if (file) {
-        char *path = g_file_get_path(file);
-        if (path) {
-            open_file_in_tab(app, path);
-            g_free(path);
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
+        GFile *file = gtk_file_chooser_get_file(chooser);
+        if (file) {
+            char *path = g_file_get_path(file);
+            if (path) {
+                open_file_in_tab(app, path);
+                g_free(path);
+            }
+            g_object_unref(file);
         }
-        g_object_unref(file);
     }
+    gtk_window_destroy(GTK_WINDOW(dialog));
 }
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 void open_file_dialog(EdApp *app)
 {
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Open File");
-    gtk_file_dialog_open(dialog, GTK_WINDOW(app->window), NULL,
-                         on_file_dialog_open_finish, app);
-    g_object_unref(dialog);
+    GtkWidget *dialog = gtk_file_chooser_dialog_new(
+        "Open File", GTK_WINDOW(app->window),
+        GTK_FILE_CHOOSER_ACTION_OPEN,
+        "_Cancel", GTK_RESPONSE_CANCEL,
+        "_Open", GTK_RESPONSE_ACCEPT,
+        NULL);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 800, 500);
+    g_signal_connect(dialog, "response",
+                     G_CALLBACK(on_custom_open_response), app);
+    gtk_window_present(GTK_WINDOW(dialog));
 }
+G_GNUC_END_IGNORE_DEPRECATIONS
 
 /* ── Save As ───────────────────────────────────────────────────────── */
 
-static void on_save_as_finish(GObject *source, GAsyncResult *result,
-                               gpointer data)
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static void on_save_as_response(GtkDialog *dialog, int response, gpointer data)
 {
     EdApp *app = data;
-    GtkFileDialog *dialog = GTK_FILE_DIALOG(source);
-    GFile *file = gtk_file_dialog_save_finish(dialog, result, NULL);
-    if (!file) return;
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GtkFileChooser *chooser = GTK_FILE_CHOOSER(dialog);
+        GFile *file = gtk_file_chooser_get_file(chooser);
+        if (file) {
+            char *path = g_file_get_path(file);
+            g_object_unref(file);
+            if (path) {
+                TabInfo *tab = get_current_tab(app);
+                if (tab) {
+                    g_free(tab->filepath);
+                    tab->filepath = path;
+                    update_tab_label(tab);
 
-    char *path = g_file_get_path(file);
-    g_object_unref(file);
-    if (!path) return;
+                    GtkSourceLanguageManager *lm = gtk_source_language_manager_get_default();
+                    GtkSourceLanguage *lang = gtk_source_language_manager_guess_language(lm, path, NULL);
+                    gtk_source_buffer_set_language(tab->buffer, lang);
+                    gtk_source_buffer_set_highlight_syntax(tab->buffer, lang != NULL);
 
-    TabInfo *tab = get_current_tab(app);
-    if (!tab) { g_free(path); return; }
-
-    g_free(tab->filepath);
-    tab->filepath = path;
-    update_tab_label(tab);
-
-    /* set language from new filename */
-    GtkSourceLanguageManager *lm = gtk_source_language_manager_get_default();
-    GtkSourceLanguage *lang = gtk_source_language_manager_guess_language(lm, path, NULL);
-    gtk_source_buffer_set_language(tab->buffer, lang);
-    gtk_source_buffer_set_highlight_syntax(tab->buffer, lang != NULL);
-
-    save_current_tab(app);
-    update_statusbar(app);
+                    save_current_tab(app);
+                    update_statusbar(app);
+                } else {
+                    g_free(path);
+                }
+            }
+        }
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
 }
 
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 void save_as_current_tab(EdApp *app)
 {
     TabInfo *tab = get_current_tab(app);
     if (!tab) return;
 
-    GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Save As");
+    GtkWidget *dialog = gtk_file_chooser_dialog_new(
+        "Save As", GTK_WINDOW(app->window),
+        GTK_FILE_CHOOSER_ACTION_SAVE,
+        "_Cancel", GTK_RESPONSE_CANCEL,
+        "_Save", GTK_RESPONSE_ACCEPT,
+        NULL);
+    gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 800, 500);
 
     if (tab->filepath) {
         GFile *gf = g_file_new_for_path(tab->filepath);
-        gtk_file_dialog_set_initial_file(dialog, gf);
+        gtk_file_chooser_set_file(GTK_FILE_CHOOSER(dialog), gf, NULL);
         g_object_unref(gf);
     }
 
-    gtk_file_dialog_save(dialog, GTK_WINDOW(app->window), NULL,
-                          on_save_as_finish, app);
-    g_object_unref(dialog);
+    g_signal_connect(dialog, "response",
+                     G_CALLBACK(on_save_as_response), app);
+    gtk_window_present(GTK_WINDOW(dialog));
 }
+G_GNUC_END_IGNORE_DEPRECATIONS
 
 /* ── Search ────────────────────────────────────────────────────────── */
 

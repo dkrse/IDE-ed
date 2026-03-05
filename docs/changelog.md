@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0 — 2026-03-05
+
+### Added
+- **Fast file dialogs** — replaced portal-based `GtkFileDialog` with `GtkFileChooserDialog` for instant Open File, Open Directory, and Save As dialogs (avoids xdg-desktop-portal D-Bus latency)
+- **SSH remote directory opening** — custom dialog to open a directory on the remote SSH server by entering a path; verifies with `ssh test -d` before switching
+- **SSH directory load queue** — max 4 concurrent SSH directory listings (`MAX_SSH_DIR_CONCURRENT`); prevents "channel open failed" errors when expanding many directories at once
+- **Markdown preview tab icon** — `.md` files show an eye icon button (view-reveal-symbolic) in the tab label to toggle preview
+- **Panel visibility settings** — Settings dialog checkboxes to show/hide file browser and terminal; persisted in `[view]` section of `settings.ini`
+- **Layout persistence** — window size and paned positions (outer, inner) saved to `[layout]` section of `session.ini`; restored on next startup
+
+### Changed
+- **SSH ControlPersist** — added `ControlPersist=yes` to SSH master argv for connection reliability
+- **SSH directory clear** — `g_list_store_remove_all()` called before `populate_file_store_remote()` to prevent stale entries when switching remote directories
+
 ## 1.1.0 — 2026-03-05
 
 ### Added
