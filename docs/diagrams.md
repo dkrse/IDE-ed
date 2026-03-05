@@ -361,3 +361,60 @@ graph TD
     Settings["Settings → Dark mode toggle"] -->|"load_css + apply_style_scheme"| CSS
     Startup["activate()"] -->|"load_css(app->dark_mode)"| CSS
 ```
+
+## Markdown Preview
+
+```mermaid
+graph TD
+    Toggle["Ctrl+M on .md file"]
+    Available{"md_preview_available()?<br/>(dlopen webkit)"}
+    Toggle --> Available
+    Available -->|No| Warn["g_warning:<br/>install libwebkitgtk-6.0"]
+    Available -->|Yes| HasPreview{"md_webview exists?"}
+    HasPreview -->|Yes| Close["Close preview<br/>Restore scrolled to overlay"]
+    HasPreview -->|No| Create["Create WebKitWebView<br/>(HW accel disabled)"]
+    Create --> Paned["GtkPaned (horizontal)<br/>editor | preview"]
+    Paned --> Render["md_update_preview()"]
+
+    subgraph "Render Pipeline"
+        GetText["Get buffer text"]
+        Convert{"libcmark<br/>loaded?"}
+        GetText --> Convert
+        Convert -->|Yes| Cmark["cmark_markdown_to_html()"]
+        Convert -->|No| Fallback["basic_md_to_html()<br/>(regex-based)"]
+        Cmark --> Mermaid["convert_mermaid_blocks()"]
+        Fallback --> Mermaid
+        Mermaid --> Template["Wrap in HTML template<br/>(KaTeX + mermaid.js CDN)"]
+        Template --> Load["webkit_web_view_load_html()"]
+    end
+
+    Render --> GetText
+
+    subgraph "Live Updates"
+        BufChange["buffer 'changed' signal"]
+        Debounce["500ms debounce timer"]
+        BufChange --> Debounce --> Render
+    end
+```
+
+## SSH Connection Bookmarks
+
+```mermaid
+graph TD
+    Dialog["SSH Dialog"]
+    Dropdown["GtkDropDown<br/>'New connection...' + saved"]
+    Dialog --> Dropdown
+
+    Dropdown -->|"Select saved"| Fill["Auto-fill host/port/user<br/>Focus password field"]
+    Dropdown -->|"New connection..."| Empty["Empty form"]
+
+    Connect["Connect button"]
+    Fill --> Connect
+    Empty --> Connect
+
+    Connect --> Save["save_connection_if_new()<br/>~/.config/ed/connections.ini"]
+    Save --> SSH["Establish SSH connection"]
+
+    Delete["Delete button"] --> Remove["Remove from connections.ini"]
+    Remove --> Reopen["Reopen dialog"]
+```

@@ -2,7 +2,7 @@
 
 ## Overview
 
-ed is a modular GTK4 IDE written in C, split across 7 source files with a shared header. It features three panels: file browser, tabbed text editor (GtkSourceView), and tabbed VTE terminal. It supports SSH remote editing with password-based authentication, session restore, git status integration, global search, word completion, dark/light theme, and split view.
+ed is a modular GTK4 IDE written in C, split across 8 source files with a shared header. It features three panels: file browser, tabbed text editor (GtkSourceView), and tabbed VTE terminal. It supports SSH remote editing with password-based authentication and saved connection bookmarks, session restore, git status integration, global search, word completion, dark/light theme, split view, and markdown preview with KaTeX math and mermaid diagrams.
 
 ## Layout
 
@@ -18,7 +18,9 @@ ed is a modular GTK4 IDE written in C, split across 7 source files with a shared
 │          │  │  │     GtkScrolledWindow → GtkSourceView      │
 │ git      │  │  │     GtkDrawingArea (match marks overlay)   │
 │ status   │  │  │ [GtkPaned — split view, optional]          │
-│ colors   │  │  GtkRevealer (global search panel)            │
+│ colors   │  │  │ [GtkPaned — md preview, optional]          │
+│          │  │  │   GtkScrolledWindow | WebKitWebView (dlopen)│
+│          │  │  GtkRevealer (global search panel)            │
 │          │  │    Entry + ListBox results                     │
 │ right-   │  └───────────────────────────────────────────────┘
 │ click    ├──────────────────────────────────────────────────┤
@@ -66,6 +68,10 @@ graph TD
     PageWidget --> MatchOverlay["GtkDrawingArea<br/>(match marks)"]
     Scrolled --> SourceView["GtkSourceView<br/>+ word completion"]
 
+    PageWidget -.->|"md preview"| MdPaned["GtkPaned<br/>(md_paned)"]
+    MdPaned --> MdScrolled["GtkScrolledWindow"]
+    MdPaned --> MdWebView["WebKitWebView<br/>(dlopen, KaTeX+mermaid)"]
+
     NbOverlay -.->|"split view"| SplitPaned["GtkPaned<br/>(split_paned)"]
     SplitPaned --> Notebook2["GtkNotebook"]
     SplitPaned --> SplitScroll["GtkScrolledWindow"]
@@ -84,8 +90,9 @@ src/
 ├── editor.c         Tab management, file I/O (streamed + mmap), GtkSourceView, search/replace, Save As, unsaved changes, file monitoring, SSH polling, global search, split view, word completion
 ├── file_browser.c   EdFileItem GObject, GtkTreeListModel, populate local/remote (async), inotify, CRUD, drag & drop, git status integration
 ├── terminal.c       Tabbed VTE terminals, spawn shell, child-exited handler, apply_terminal_font
-├── ssh.c            SSH dialog (with password), ControlMaster (g_mkdtemp socket), SSH_ASKPASS, spawn_ssh_session, argv-based async SSH, connection feedback, exponential backoff polling
-└── indenter.c       EdIndenter GtkSourceIndenter — smart auto-indent (braces, continuation)
+├── ssh.c            SSH dialog (with password + bookmarks), ControlMaster (g_mkdtemp socket), SSH_ASKPASS, spawn_ssh_session, argv-based async SSH, connection feedback, exponential backoff polling
+├── indenter.c       EdIndenter GtkSourceIndenter — smart auto-indent (braces, continuation)
+└── markdown.c       Markdown preview via dlopen (WebKitGTK 6.0 + libcmark optional), KaTeX math, mermaid diagrams, basic fallback converter, debounced live preview
 ```
 
 ## Module Dependencies
@@ -96,14 +103,16 @@ graph LR
     ED["editor.c<br/>(tabs, file I/O,<br/>search, split, completion)"]
     FB["file_browser.c<br/>(tree, CRUD,<br/>DnD, git status)"]
     TM["terminal.c<br/>(VTE terminals)"]
-    SSH["ssh.c<br/>(SSH connection,<br/>remote commands)"]
+    SSH["ssh.c<br/>(SSH connection,<br/>remote commands,<br/>bookmarks)"]
     IND["indenter.c<br/>(smart indent)"]
+    MD["markdown.c<br/>(preview, KaTeX,<br/>mermaid, dlopen)"]
     HDR["ed.h<br/>(shared types)"]
 
     UI --> ED
     UI --> FB
     UI --> TM
     UI --> SSH
+    UI --> MD
     ED --> SSH
     ED --> IND
     FB --> SSH
@@ -115,6 +124,7 @@ graph LR
     HDR -.-> TM
     HDR -.-> SSH
     HDR -.-> IND
+    HDR -.-> MD
 ```
 
 ## Menu Structure
@@ -122,7 +132,7 @@ graph LR
 - **File** — New File, Open File, Open Directory, Save, Save As, Close Tab
 - **Edit** — Undo, Redo, Find, Find and Replace, Go to Line, Settings
 - **View** — File Browser (toggle), Terminal (toggle)
-- **SSH** — Connect, Disconnect
+- **SSH** — Connect (with saved bookmarks), Disconnect
 
 ## Key Bindings
 
@@ -147,6 +157,7 @@ graph LR
 | Ctrl+- | Decrease font |
 | Ctrl+\ | Toggle vertical split view |
 | Ctrl+Shift+\ | Toggle horizontal split view |
+| Ctrl+M | Toggle markdown preview (for .md files) |
 | Escape | Close search bar / global search |
 | Enter | Next match (in search) |
 | Shift+Enter | Previous match (in search) |
@@ -369,7 +380,12 @@ graph TD
 - **Undo/Redo** — GTK4 native `gtk_text_buffer_undo/redo`
 - **SSH socket security** — `g_mkdtemp()` random directory for ControlMaster socket
 - **SSH connection feedback** — animated "Connecting..." in file browser header during connection
+- **SSH connection bookmarks** — saved to `~/.config/ed/connections.ini` (without password), dropdown in SSH dialog
 - **External drop safety** — no-overwrite policy (local: `G_FILE_COPY_NONE`, SSH: `test -e` check)
 - **File browser CRUD** — right-click context menu with name dialog for create/rename, confirm for delete
 - **Drag & drop** — internal move (DragSource/DropTarget per row), external copy (GdkFileList)
 - **Smart indenter** — GtkSourceIndenter for brace blocks and continuation lines
+- **Markdown preview** — WebKitGTK 6.0 via `dlopen` (optional runtime dependency), KaTeX for math formulas, mermaid.js for diagrams
+- **Markdown fallback** — basic regex-based MD→HTML converter when libcmark is not installed
+- **Markdown debounce** — 500ms debounced live preview updates on buffer changes
+- **Dynamic library loading** — `dlopen`/`dlsym` for WebKitGTK and libcmark avoids compile-time dependencies

@@ -56,6 +56,11 @@ typedef struct {
     guint mmap_visible_end;     /* last visible line currently loaded */
     gulong mmap_adj_handler;    /* signal handler for vadjustment changes */
     GtkWidget *mmap_info_bar;   /* info label showing line range */
+
+    /* markdown preview */
+    GtkWidget *md_webview;      /* WebKitWebView (NULL if no preview) */
+    GtkWidget *md_paned;        /* GtkPaned splitting editor|preview */
+    guint md_debounce_id;       /* debounce timer for preview updates */
 } TabInfo;
 
 typedef struct {
@@ -240,5 +245,11 @@ void        build_editor(EdApp *app);
 void        show_settings_dialog(EdApp *app);
 void        apply_browser_font(EdApp *app);
 void        apply_terminal_font(EdApp *app);
+
+/* ── markdown.c ────────────────────────────────────────────────────── */
+
+gboolean    md_preview_available(void);
+gboolean    is_markdown_file(const char *filepath);
+void        md_toggle_preview(EdApp *app, TabInfo *tab);
 
 #endif /* ED_H */

@@ -312,16 +312,166 @@ static gboolean poll_ssh_master_then_connect(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+/* ── Saved SSH connections persistence ─────────────────────────────── */
+
+static char *connections_path(void)
+{
+    char *dir = g_build_filename(g_get_user_config_dir(), "ed", NULL);
+    g_mkdir_with_parents(dir, 0755);
+    char *path = g_build_filename(dir, "connections.ini", NULL);
+    g_free(dir);
+    return path;
+}
+
+typedef struct {
+    char *name;   /* display label: user@host:port */
+    char *host;
+    int   port;
+    char *user;
+} SshBookmark;
+
+static void ssh_bookmark_free(SshBookmark *b)
+{
+    g_free(b->name);
+    g_free(b->host);
+    g_free(b->user);
+    g_free(b);
+}
+
+/* Load saved connections. Returns GPtrArray of SshBookmark*. Caller owns. */
+static GPtrArray *load_ssh_bookmarks(void)
+{
+    GPtrArray *arr = g_ptr_array_new_with_free_func(
+        (GDestroyNotify)ssh_bookmark_free);
+    char *path = connections_path();
+    GKeyFile *kf = g_key_file_new();
+    if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL)) {
+        g_free(path);
+        g_key_file_free(kf);
+        return arr;
+    }
+    g_free(path);
+
+    int count = g_key_file_get_integer(kf, "connections", "count", NULL);
+    for (int i = 0; i < count; i++) {
+        char key[64];
+        g_snprintf(key, sizeof(key), "host%d", i);
+        char *host = g_key_file_get_string(kf, "connections", key, NULL);
+        if (!host) continue;
+
+        SshBookmark *b = g_new0(SshBookmark, 1);
+        b->host = host;
+
+        g_snprintf(key, sizeof(key), "port%d", i);
+        b->port = g_key_file_get_integer(kf, "connections", key, NULL);
+        if (b->port <= 0) b->port = 22;
+
+        g_snprintf(key, sizeof(key), "user%d", i);
+        b->user = g_key_file_get_string(kf, "connections", key, NULL);
+        if (!b->user) b->user = g_strdup("");
+
+        if (b->port != 22)
+            b->name = g_strdup_printf("%s@%s:%d", b->user, b->host, b->port);
+        else
+            b->name = g_strdup_printf("%s@%s", b->user, b->host);
+
+        g_ptr_array_add(arr, b);
+    }
+    g_key_file_free(kf);
+    return arr;
+}
+
+static void save_ssh_bookmarks(GPtrArray *bookmarks)
+{
+    GKeyFile *kf = g_key_file_new();
+    g_key_file_set_integer(kf, "connections", "count", (int)bookmarks->len);
+    for (guint i = 0; i < bookmarks->len; i++) {
+        SshBookmark *b = g_ptr_array_index(bookmarks, i);
+        char key[64];
+        g_snprintf(key, sizeof(key), "host%d", i);
+        g_key_file_set_string(kf, "connections", key, b->host);
+        g_snprintf(key, sizeof(key), "port%d", i);
+        g_key_file_set_integer(kf, "connections", key, b->port);
+        g_snprintf(key, sizeof(key), "user%d", i);
+        g_key_file_set_string(kf, "connections", key, b->user);
+    }
+    char *path = connections_path();
+    g_key_file_save_to_file(kf, path, NULL);
+    g_free(path);
+    g_key_file_free(kf);
+}
+
+/* Save connection if not already in bookmarks */
+static void save_connection_if_new(const char *host, int port, const char *user)
+{
+    GPtrArray *bookmarks = load_ssh_bookmarks();
+    for (guint i = 0; i < bookmarks->len; i++) {
+        SshBookmark *b = g_ptr_array_index(bookmarks, i);
+        if (g_strcmp0(b->host, host) == 0 && b->port == port &&
+            g_strcmp0(b->user, user) == 0) {
+            g_ptr_array_free(bookmarks, TRUE);
+            return; /* already saved */
+        }
+    }
+    SshBookmark *b = g_new0(SshBookmark, 1);
+    b->host = g_strdup(host);
+    b->port = port;
+    b->user = g_strdup(user);
+    b->name = (port != 22)
+        ? g_strdup_printf("%s@%s:%d", user, host, port)
+        : g_strdup_printf("%s@%s", user, host);
+    g_ptr_array_add(bookmarks, b);
+    save_ssh_bookmarks(bookmarks);
+    g_ptr_array_free(bookmarks, TRUE);
+}
+
 /* ── SSH Dialog (plain GtkWindow) ──────────────────────────────────── */
 
 typedef struct {
     GtkWidget *dialog;
+    GtkWidget *conn_dropdown;
     GtkWidget *entry_host;
     GtkWidget *entry_port;
     GtkWidget *entry_user;
     GtkWidget *entry_password;
+    GtkWidget *btn_delete;
     EdApp *app;
+    GPtrArray *bookmarks;
 } SshDialog;
+
+static void on_conn_dropdown_changed(GObject *dropdown G_GNUC_UNUSED,
+                                      GParamSpec *pspec G_GNUC_UNUSED,
+                                      gpointer data)
+{
+    SshDialog *sd = data;
+    guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(sd->conn_dropdown));
+
+    /* index 0 = "New connection" */
+    if (sel == 0 || sel == GTK_INVALID_LIST_POSITION) {
+        gtk_editable_set_text(GTK_EDITABLE(sd->entry_host), "");
+        gtk_editable_set_text(GTK_EDITABLE(sd->entry_port), "22");
+        const char *u = g_get_user_name();
+        gtk_editable_set_text(GTK_EDITABLE(sd->entry_user), u ? u : "");
+        gtk_editable_set_text(GTK_EDITABLE(sd->entry_password), "");
+        gtk_widget_set_visible(sd->btn_delete, FALSE);
+        return;
+    }
+
+    guint idx = sel - 1;
+    if (idx >= sd->bookmarks->len) return;
+
+    SshBookmark *b = g_ptr_array_index(sd->bookmarks, idx);
+    gtk_editable_set_text(GTK_EDITABLE(sd->entry_host), b->host);
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", b->port);
+    gtk_editable_set_text(GTK_EDITABLE(sd->entry_port), port_str);
+    gtk_editable_set_text(GTK_EDITABLE(sd->entry_user), b->user);
+    gtk_editable_set_text(GTK_EDITABLE(sd->entry_password), "");
+    gtk_widget_set_visible(sd->btn_delete, TRUE);
+
+    /* focus password field since host/user are pre-filled */
+    gtk_widget_grab_focus(sd->entry_password);
+}
 
 static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
 {
@@ -344,6 +494,7 @@ static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
             if (!g_mkdtemp(tmpdir)) {
                 g_free(tmpdir);
                 gtk_window_destroy(GTK_WINDOW(sd->dialog));
+                g_ptr_array_free(sd->bookmarks, TRUE);
                 g_free(sd);
                 return;
             }
@@ -351,6 +502,9 @@ static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
             g_free(tmpdir);
         }
         sd->app->ssh_connected = TRUE;
+
+        /* save this connection (without password) for future use */
+        save_connection_if_new(host, sd->app->ssh_port, user);
 
         /* establish ControlMaster in background with password */
         ssh_establish_master(sd->app, pass);
@@ -362,6 +516,7 @@ static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
         schedule_next_poll(poll_ctx);
     }
     gtk_window_destroy(GTK_WINDOW(sd->dialog));
+    g_ptr_array_free(sd->bookmarks, TRUE);
     g_free(sd);
 }
 
@@ -369,16 +524,39 @@ static void on_ssh_cancel_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
 {
     SshDialog *sd = data;
     gtk_window_destroy(GTK_WINDOW(sd->dialog));
+    g_ptr_array_free(sd->bookmarks, TRUE);
     g_free(sd);
+}
+
+static void on_ssh_delete_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    SshDialog *sd = data;
+    guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(sd->conn_dropdown));
+    if (sel == 0 || sel == GTK_INVALID_LIST_POSITION) return;
+
+    guint idx = sel - 1;
+    if (idx >= sd->bookmarks->len) return;
+
+    g_ptr_array_remove_index(sd->bookmarks, idx);
+    save_ssh_bookmarks(sd->bookmarks);
+
+    /* reopen dialog with updated list */
+    EdApp *app = sd->app;
+    gtk_window_destroy(GTK_WINDOW(sd->dialog));
+    g_ptr_array_free(sd->bookmarks, TRUE);
+    g_free(sd);
+    show_ssh_dialog(app);
 }
 
 void show_ssh_dialog(EdApp *app)
 {
+    GPtrArray *bookmarks = load_ssh_bookmarks();
+
     GtkWidget *dialog = gtk_window_new();
     gtk_window_set_title(GTK_WINDOW(dialog), "SSH Connect");
     gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(dialog), 360, -1);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 380, -1);
     gtk_window_set_resizable(GTK_WINDOW(dialog), FALSE);
 
     GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
@@ -387,6 +565,35 @@ void show_ssh_dialog(EdApp *app)
     gtk_widget_set_margin_top(vbox, 16);
     gtk_widget_set_margin_bottom(vbox, 16);
 
+    /* ── Saved connections dropdown ─────────────────────────────────── */
+    const char **labels = g_new0(const char *, bookmarks->len + 2);
+    labels[0] = "New connection…";
+    for (guint i = 0; i < bookmarks->len; i++) {
+        SshBookmark *b = g_ptr_array_index(bookmarks, i);
+        labels[i + 1] = b->name;
+    }
+    labels[bookmarks->len + 1] = NULL;
+
+    GtkWidget *conn_dropdown = gtk_drop_down_new_from_strings(labels);
+    g_free(labels);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(conn_dropdown), 0);
+    gtk_widget_set_hexpand(conn_dropdown, TRUE);
+
+    GtkWidget *conn_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *conn_lbl = gtk_label_new("Connection");
+    gtk_widget_add_css_class(conn_lbl, "dim-label");
+    gtk_box_append(GTK_BOX(conn_box), conn_lbl);
+    gtk_box_append(GTK_BOX(conn_box), conn_dropdown);
+
+    GtkWidget *btn_delete = gtk_button_new_from_icon_name("edit-delete-symbolic");
+    gtk_widget_add_css_class(btn_delete, "flat");
+    gtk_widget_set_tooltip_text(btn_delete, "Delete saved connection");
+    gtk_widget_set_visible(btn_delete, FALSE);
+    gtk_box_append(GTK_BOX(conn_box), btn_delete);
+
+    gtk_box_append(GTK_BOX(vbox), conn_box);
+
+    /* ── Connection fields ──────────────────────────────────────────── */
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
     gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
@@ -431,7 +638,7 @@ void show_ssh_dialog(EdApp *app)
 
     gtk_box_append(GTK_BOX(vbox), grid);
 
-    /* buttons */
+    /* ── Buttons ────────────────────────────────────────────────────── */
     GtkWidget *btn_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(btn_box, GTK_ALIGN_END);
 
@@ -447,16 +654,27 @@ void show_ssh_dialog(EdApp *app)
 
     SshDialog *sd = g_new0(SshDialog, 1);
     sd->dialog = dialog;
+    sd->conn_dropdown = conn_dropdown;
     sd->entry_host = entry_host;
     sd->entry_port = entry_port;
     sd->entry_user = entry_user;
     sd->entry_password = entry_password;
+    sd->btn_delete = btn_delete;
     sd->app = app;
+    sd->bookmarks = bookmarks;
 
+    g_signal_connect(conn_dropdown, "notify::selected",
+                     G_CALLBACK(on_conn_dropdown_changed), sd);
     g_signal_connect(btn_connect, "clicked",
                      G_CALLBACK(on_ssh_connect_clicked), sd);
     g_signal_connect(btn_cancel, "clicked",
                      G_CALLBACK(on_ssh_cancel_clicked), sd);
+    g_signal_connect(btn_delete, "clicked",
+                     G_CALLBACK(on_ssh_delete_clicked), sd);
+
+    /* if there are saved connections, select the first one */
+    if (bookmarks->len > 0)
+        gtk_drop_down_set_selected(GTK_DROP_DOWN(conn_dropdown), 1);
 
     gtk_window_present(GTK_WINDOW(dialog));
 }

@@ -3,7 +3,7 @@
 ## Project: ed — GTK4 IDE with SSH
 
 ### Language & Stack
-- C (gnu11), GTK4, GtkSourceView 5, libvte-2.91-gtk4
+- C (gnu11), GTK4, GtkSourceView 5, libvte-2.91-gtk4, libdl (dlopen)
 - Build: `make` (Makefile, not meson)
 - Source files in `src/` with shared header `src/ed.h`
 
@@ -21,8 +21,9 @@ make clean    # remove build directory
 - `src/editor.c` — tabs, file I/O (streamed + mmap), GtkSourceView, search/replace, Save As, unsaved changes, file monitoring, SSH polling, global search, split view, word completion
 - `src/file_browser.c` — EdFileItem GObject, GtkTreeListModel, local/remote populate (async), inotify, CRUD, drag & drop, git status integration
 - `src/terminal.c` — tabbed VTE terminals, spawn shell, child-exited handler
-- `src/ssh.c` — SSH dialog (with password), ControlMaster (g_mkdtemp socket), SSH_ASKPASS, spawn_ssh_session, argv-based async SSH, connection feedback, exponential backoff polling
+- `src/ssh.c` — SSH dialog (with password + bookmarks), ControlMaster (g_mkdtemp socket), SSH_ASKPASS, spawn_ssh_session, argv-based async SSH, connection feedback, exponential backoff polling
 - `src/indenter.c` — EdIndenter GtkSourceIndenter (smart auto-indent)
+- `src/markdown.c` — markdown preview via dlopen (WebKitGTK 6.0 + libcmark optional), KaTeX math, mermaid diagrams, basic fallback converter, debounced live preview
 - See `docs/architecture.md` for layout, widget hierarchy, and SSH flow
 - See `docs/diagrams.md` for mermaid diagrams of all major subsystems
 
@@ -62,6 +63,8 @@ make clean    # remove build directory
 - Git status: async `git status --porcelain`, colored labels in file browser
 - Split view: GtkPaned with second GtkSourceView on same buffer, Ctrl+\ / Ctrl+Shift+\
 - Dark theme: CSS_DARK / CSS_LIGHT macros, `load_css(dark)`, persisted dark_mode in settings
+- Markdown preview: `dlopen`/`dlsym` for WebKitGTK 6.0 and libcmark (optional runtime deps), Ctrl+M toggle, GtkPaned split, 500ms debounce, KaTeX + mermaid.js CDN, HW accel disabled
+- SSH bookmarks: connections saved to `~/.config/ed/connections.ini` via GKeyFile, dropdown in SSH dialog, auto-fill, delete
 - Streamed file loading: 64 KB chunks for local and SSH files
 - Mmap virtual viewer: files >50 MB via mmap + windowed 500-line viewport
 - Incremental highlighting: deferred for files >10 MB
@@ -71,5 +74,5 @@ make clean    # remove build directory
 - `src/ui.c` — main entry point, CSS, menubar, key bindings, settings
 - `Makefile` — build system
 - `docs/architecture.md` — layout, widget hierarchy, SSH flow, structure
-- `docs/diagrams.md` — mermaid diagrams (overview, data flow, tab lifecycle, search, SSH, DnD, session, split, git, theme)
+- `docs/diagrams.md` — mermaid diagrams (overview, data flow, tab lifecycle, search, SSH, DnD, session, split, git, theme, markdown, bookmarks)
 - `docs/changelog.md` — version history

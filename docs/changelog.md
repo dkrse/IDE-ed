@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 — 2026-03-05
+
+### Added
+- **Markdown preview (Ctrl+M)** — live preview for `.md` files with split pane (editor | preview); uses WebKitGTK 6.0 loaded via `dlopen` (optional runtime dependency); libcmark for conversion with basic regex fallback; KaTeX CDN for LaTeX math formulas (`$...$`, `$$...$$`); mermaid.js CDN for diagram rendering; 500ms debounced live updates; dark/light theme variants; hardware acceleration disabled for GPU compatibility
+- **SSH connection bookmarks** — connections saved (without password) to `~/.config/ed/connections.ini`; dropdown selector in SSH dialog with "New connection..." option; auto-fills host/port/user from saved bookmark; delete button to remove bookmarks
+
+### Changed
+- **Makefile** — added `src/markdown.c` to SRC, `-ldl` to LDFLAGS for dlopen support
+
 ## 1.0.0 — 2026-03-05
 
 ### Added

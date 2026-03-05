@@ -15,6 +15,7 @@ A lightweight GTK4 IDE with SSH remote editing, dark/light theme, git integratio
 │ git      │  • Match highlights & scrollbar marks            │
 │ status   │  • Word completion from open buffers             │
 │ colors   │  • Split view (Ctrl+\)                          │
+│          │  • Markdown preview (Ctrl+M, KaTeX+mermaid)     │
 │          ├──────────────────────────────────────────────────┤
 │ right-   │  Global Search (Ctrl+Shift+F)                   │
 │ click    │  • Grep results with clickable file:line         │
@@ -48,6 +49,8 @@ A lightweight GTK4 IDE with SSH remote editing, dark/light theme, git integratio
 - **SSH remote editing** — browse, open, save files on remote servers; all CRUD and drag & drop work over SSH; batched mtime polling auto-reloads changed files; connection progress feedback
 - **Large file support** — streamed loading (64 KB chunks), mmap virtual viewer for files >50 MB with windowed scrolling
 - **Settings dialog** — system font chooser, line height, line numbers, style scheme, dark mode toggle, debounce interval; **persisted** to `~/.config/ed/settings.ini`
+- **Markdown preview** — Ctrl+M toggles live preview for `.md` files; KaTeX math formulas (`$...$`, `$$...$$`), mermaid.js diagrams; WebKitGTK 6.0 loaded at runtime (optional); basic fallback when libcmark is absent
+- **SSH connection bookmarks** — saved connections (without password) selectable from dropdown in SSH dialog; auto-saves new connections
 - **Dark / Light theme** — One Dark-inspired dark theme, live toggle in Settings
 - **Status bar** — cursor position (Ln:Col) and current language
 - **Security** — no `system()` calls, argv-based SSH commands, all paths shell-quoted, secure temp files via `mkstemp`, SSH socket in `mkdtemp` directory
@@ -56,6 +59,9 @@ A lightweight GTK4 IDE with SSH remote editing, dark/light theme, git integratio
 
 ```bash
 sudo apt install libgtk-4-dev libvte-2.91-gtk4-dev libgtksourceview-5-dev gcc make pkg-config
+
+# Optional (for markdown preview):
+sudo apt install libwebkitgtk-6.0-4 libcmark0.30.2
 ```
 
 ## Build & Run
@@ -88,6 +94,7 @@ make
 | Ctrl+- | Decrease font size |
 | Ctrl+\ | Toggle vertical split view |
 | Ctrl+Shift+\ | Toggle horizontal split view |
+| Ctrl+M | Toggle markdown preview (.md files) |
 | Enter | Next match (in search bar) |
 | Shift+Enter | Previous match (in search bar) |
 | Escape | Close search bar / global search |
@@ -95,8 +102,9 @@ make
 ## SSH
 
 1. Menu → **SSH** → **Connect**
-2. Enter host, port, username, and password
-3. Connection progress shown in file browser header ("Connecting...")
+2. Select a saved connection or enter host, port, username, and password
+3. New connections are automatically saved (without password) for reuse
+4. Connection progress shown in file browser header ("Connecting...")
 4. File browser shows remote files, editor reads/saves remotely, terminal connects via SSH
 
 All operations use SSH ControlMaster — one authentication for everything.

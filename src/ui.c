@@ -492,6 +492,10 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
     if (!(state & GDK_CONTROL_MASK))
         return FALSE;
 
+    g_printerr("KEY: Ctrl+0x%x (%s) shift=%d\n", keyval,
+               gdk_keyval_name(keyval) ? gdk_keyval_name(keyval) : "?",
+               !!(state & GDK_SHIFT_MASK));
+
     switch (keyval) {
     case GDK_KEY_s:
     case GDK_KEY_S:
@@ -560,6 +564,20 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
         else
             toggle_split_view(app, GTK_ORIENTATION_HORIZONTAL);
         return TRUE;
+    case GDK_KEY_m:
+    case GDK_KEY_M:
+    {
+        /* Ctrl+M or Ctrl+Shift+M — toggle markdown preview */
+        TabInfo *tab = get_current_tab(app);
+        g_printerr("Ctrl+M: tab=%p, avail=%d, is_md=%d, path=%s\n",
+                  (void*)tab,
+                  md_preview_available(),
+                  tab ? is_markdown_file(tab->filepath) : 0,
+                  tab && tab->filepath ? tab->filepath : "(null)");
+        if (tab && md_preview_available() && is_markdown_file(tab->filepath))
+            md_toggle_preview(app, tab);
+        return TRUE;
+    }
     default:
         return FALSE;
     }
@@ -1416,6 +1434,11 @@ static void activate(GtkApplication *gtkapp, gpointer data)
     gtk_widget_set_hexpand(app->lang_label, TRUE);
     gtk_box_append(GTK_BOX(app->statusbar), app->lang_label);
     gtk_box_append(GTK_BOX(vbox), app->statusbar);
+
+    /* apply saved settings to UI */
+    apply_editor_settings(app);
+    apply_browser_font(app);
+    apply_terminal_font(app);
 
     update_statusbar(app);
     restore_session(app);

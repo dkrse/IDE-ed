@@ -406,3 +406,21 @@ oprav tier na vrstvu alebo nieco vhodne pre slovensky jazyk;
 
 
 - aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md;
+
+-- ver. 1.0
+
+- nech ssh pripojenia sa ukladaju do listu bez hesla, cize vytvorit nove pripojenie, to sa potom uzlozi do listu, ten sa nasledne vyberie;
+
+- ked nastavim v nastaveniech pismo, velkosti, atd., minimalne pismo sa neulozi;
+
+- pridaj implementaciu a zobrazenie markdown, tiez nech je tam immplementacia na vzorce a mermaid grafy;
+
+- ctrl+M - prazdna stranka, .md sa nezobrazuje;
+
+- teraz sa nic nezobrazi, a potom dalsikrat aplikacia padne;
+
+- stale nic, nezobrazi sa ani prazdna stranka;
+
+- stale nic, neotvori sa ani biela stranka, analyzuj problem hlbsie;
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md;
