@@ -4,274 +4,163 @@
 static void save_settings(EdApp *app);
 static void load_settings(EdApp *app);
 
-/* ── CSS — Zed One Dark inspired ───────────────────────────────────── */
+/* ── CSS ───────────────────────────────────────────────────────────── */
 
-void load_css(void)
+/* shared structural rules (no colours) */
+#define CSS_STRUCTURAL \
+    "menubar > item { padding: 4px 8px; }" \
+    "popover > contents { border-radius: 6px; }" \
+    ".toolbar button { padding: 4px 10px; min-height: 0; border-radius: 4px; }" \
+    ".panel-header { min-height: 32px; }" \
+    ".panel-header-label { font-size: 12px; font-weight: 600; " \
+    "  text-transform: uppercase; letter-spacing: 0.5px; }" \
+    ".file-tree { font-size: 13px; }" \
+    ".global-search-results row { padding: 2px 8px; }" \
+    ".editor-notebook header tab { padding: 4px 12px; border: none; " \
+    "  border-bottom: 1px solid transparent; min-height: 28px; }" \
+    ".tab-close-btn { padding: 0; margin: 0; min-width: 16px; " \
+    "  min-height: 16px; opacity: 0.4; }" \
+    ".tab-close-btn:hover { opacity: 1.0; }" \
+    ".tab-close-btn image { -gtk-icon-size: 12px; }" \
+    "textview { font-size: 15px; }" \
+    ".term-notebook header tab { padding: 2px 10px; border: none; " \
+    "  border-bottom: 1px solid transparent; min-height: 24px; }" \
+    ".statusbar { min-height: 24px; padding: 2px 12px; }" \
+    ".statusbar label { font-size: 12px; }" \
+    "scrollbar slider { border-radius: 4px; min-width: 6px; min-height: 6px; }" \
+    "scrollbar { background-color: transparent; }" \
+    "paned > separator { min-width: 1px; min-height: 1px; }" \
+    "entry { border-radius: 4px; padding: 4px 8px; min-height: 24px; }" \
+    "spinbutton { border-radius: 4px; }" \
+    ".search-bar { padding: 4px 8px; }" \
+    ".search-bar entry { min-width: 260px; }" \
+    ".search-bar label { font-size: 12px; margin-left: 8px; margin-right: 4px; }" \
+    ".search-bar button { padding: 2px 6px; min-height: 0; }" \
+    ".git-modified  { color: #c18401; }" \
+    ".git-untracked { color: #50a14f; }" \
+    ".git-added     { color: #50a14f; }" \
+    ".git-deleted   { color: #e45649; }"
+
+/* light theme colours */
+#define CSS_LIGHT \
+    "window { background-color: #f5f5f5; color: #333; }" \
+    "menubar { background-color: #f0f0f0; color: #555; border-bottom: 1px solid #d0d0d0; }" \
+    "menubar > item { color: #555; }" \
+    "menubar > item:hover { background-color: #e0e0e0; color: #333; }" \
+    "popover { background-color: #fff; color: #333; }" \
+    "popover > contents { background-color: #fff; color: #333; border: 1px solid #d0d0d0; }" \
+    "popover modelbutton { color: #333; }" \
+    "popover modelbutton:hover { background-color: #e8e8e8; }" \
+    ".toolbar { background-color: #f0f0f0; border-bottom: 1px solid #d0d0d0; }" \
+    ".toolbar button { color: #666; }" \
+    ".toolbar button:hover { color: #333; background-color: #e0e0e0; }" \
+    ".panel-header { background-color: #e8e8e8; border-bottom: 1px solid #d0d0d0; }" \
+    ".panel-header-label { color: #666; }" \
+    ".file-panel { background-color: #f5f5f5; border-right: 1px solid #d0d0d0; }" \
+    ".file-tree { background-color: #f5f5f5; color: #555; }" \
+    "listview.file-tree > row:selected { background-color: #d8e4f0; color: #333; }" \
+    "listview.file-tree > row:hover { background-color: #e8e8e8; }" \
+    ".global-search-panel { border-top: 1px solid #d0d0d0; background-color: #f5f5f5; }" \
+    ".global-search-results row:selected { background-color: #d8e4f0; }" \
+    ".editor-notebook header { background-color: #f0f0f0; border-bottom: 1px solid #d0d0d0; }" \
+    ".editor-notebook header tab { background-color: #f0f0f0; color: #666; }" \
+    ".editor-notebook header tab:checked { background-color: #fff; color: #333; border-bottom: 1px solid #999; }" \
+    ".editor-notebook header tab:hover { background-color: #e8e8e8; color: #333; }" \
+    ".editor-notebook stack { background-color: #fff; }" \
+    "textview { background-color: #fff; color: #333; }" \
+    "textview text { background-color: #fff; color: #333; caret-color: #4a90d9; }" \
+    "textview text selection { background-color: #b4d5fe; color: #333; }" \
+    "gutterrenderer { background-color: #f0f0f0; color: #999; }" \
+    ".term-panel { background-color: #f5f5f5; border-top: 1px solid #d0d0d0; }" \
+    ".term-notebook header { background-color: #f0f0f0; border-bottom: 1px solid #d0d0d0; }" \
+    ".term-notebook header tab { background-color: #f0f0f0; color: #666; }" \
+    ".term-notebook header tab:checked { background-color: #fff; color: #333; border-bottom: 1px solid #999; }" \
+    ".term-notebook header tab:hover { background-color: #e8e8e8; color: #333; }" \
+    ".statusbar { background-color: #e8e8e8; border-top: 1px solid #d0d0d0; }" \
+    ".statusbar label { color: #666; }" \
+    "scrollbar slider { background-color: #c0c0c0; }" \
+    "scrollbar slider:hover { background-color: #a0a0a0; }" \
+    "paned > separator { background-color: #d0d0d0; }" \
+    "entry { background-color: #fff; color: #333; border: 1px solid #c0c0c0; }" \
+    "entry:focus-within { border-color: #4a90d9; }" \
+    "spinbutton { background-color: #fff; color: #333; border: 1px solid #c0c0c0; }" \
+    "spinbutton text { background-color: #fff; color: #333; }" \
+    ".search-bar { background-color: #f0f0f0; border-bottom: 1px solid #d0d0d0; }" \
+    ".search-bar label { color: #666; }"
+
+/* dark theme colours */
+#define CSS_DARK \
+    "window { background-color: #21252b; color: #abb2bf; }" \
+    "menubar { background-color: #282c34; color: #9da5b4; border-bottom: 1px solid #181a1f; }" \
+    "menubar > item { color: #9da5b4; }" \
+    "menubar > item:hover { background-color: #2c313a; color: #abb2bf; }" \
+    "popover { background-color: #282c34; color: #abb2bf; }" \
+    "popover > contents { background-color: #282c34; color: #abb2bf; border: 1px solid #181a1f; }" \
+    "popover modelbutton { color: #abb2bf; }" \
+    "popover modelbutton:hover { background-color: #2c313a; }" \
+    ".toolbar { background-color: #282c34; border-bottom: 1px solid #181a1f; }" \
+    ".toolbar button { color: #9da5b4; }" \
+    ".toolbar button:hover { color: #abb2bf; background-color: #2c313a; }" \
+    ".panel-header { background-color: #282c34; border-bottom: 1px solid #181a1f; }" \
+    ".panel-header-label { color: #9da5b4; }" \
+    ".file-panel { background-color: #21252b; border-right: 1px solid #181a1f; }" \
+    ".file-tree { background-color: #21252b; color: #9da5b4; }" \
+    "listview.file-tree > row:selected { background-color: #2c313a; color: #abb2bf; }" \
+    "listview.file-tree > row:hover { background-color: #2c313a; }" \
+    ".global-search-panel { border-top: 1px solid #181a1f; background-color: #21252b; }" \
+    ".global-search-results row:selected { background-color: #2c313a; }" \
+    ".editor-notebook header { background-color: #21252b; border-bottom: 1px solid #181a1f; }" \
+    ".editor-notebook header tab { background-color: #21252b; color: #636d83; }" \
+    ".editor-notebook header tab:checked { background-color: #282c34; color: #abb2bf; border-bottom: 1px solid #528bff; }" \
+    ".editor-notebook header tab:hover { background-color: #2c313a; color: #abb2bf; }" \
+    ".editor-notebook stack { background-color: #282c34; }" \
+    "textview { background-color: #282c34; color: #abb2bf; }" \
+    "textview text { background-color: #282c34; color: #abb2bf; caret-color: #528bff; }" \
+    "textview text selection { background-color: #3e4451; color: #abb2bf; }" \
+    "gutterrenderer { background-color: #282c34; color: #636d83; }" \
+    ".term-panel { background-color: #21252b; border-top: 1px solid #181a1f; }" \
+    ".term-notebook header { background-color: #21252b; border-bottom: 1px solid #181a1f; }" \
+    ".term-notebook header tab { background-color: #21252b; color: #636d83; }" \
+    ".term-notebook header tab:checked { background-color: #282c34; color: #abb2bf; border-bottom: 1px solid #528bff; }" \
+    ".term-notebook header tab:hover { background-color: #2c313a; color: #abb2bf; }" \
+    ".statusbar { background-color: #21252b; border-top: 1px solid #181a1f; }" \
+    ".statusbar label { color: #636d83; }" \
+    "scrollbar slider { background-color: #3e4451; }" \
+    "scrollbar slider:hover { background-color: #4b5263; }" \
+    "paned > separator { background-color: #181a1f; }" \
+    "entry { background-color: #1b1d23; color: #abb2bf; border: 1px solid #181a1f; }" \
+    "entry:focus-within { border-color: #528bff; }" \
+    "spinbutton { background-color: #1b1d23; color: #abb2bf; border: 1px solid #181a1f; }" \
+    "spinbutton text { background-color: #1b1d23; color: #abb2bf; }" \
+    ".search-bar { background-color: #21252b; border-bottom: 1px solid #181a1f; }" \
+    ".search-bar label { color: #636d83; }"
+
+static GtkCssProvider *g_theme_css;
+
+void load_css(gboolean dark)
 {
-    GtkCssProvider *css = gtk_css_provider_new();
-    static const char *css_data =
-        /* -- base window -- */
-        "window {"
-        "  background-color: #f5f5f5;"
-        "  color: #333333;"
-        "}"
+    if (!g_theme_css) {
+        g_theme_css = gtk_css_provider_new();
+        gtk_style_context_add_provider_for_display(
+            gdk_display_get_default(),
+            GTK_STYLE_PROVIDER(g_theme_css),
+            GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    char *css_data = g_strconcat(CSS_STRUCTURAL,
+                                  dark ? CSS_DARK : CSS_LIGHT, NULL);
+    gtk_css_provider_load_from_string(g_theme_css, css_data);
+    g_free(css_data);
+}
 
-        /* -- menubar -- */
-        "menubar {"
-        "  background-color: #f0f0f0;"
-        "  color: #555555;"
-        "  border-bottom: 1px solid #d0d0d0;"
-        "}"
-        "menubar > item {"
-        "  color: #555555;"
-        "  padding: 4px 8px;"
-        "}"
-        "menubar > item:hover {"
-        "  background-color: #e0e0e0;"
-        "  color: #333333;"
-        "}"
-        "popover {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "}"
-        "popover > contents {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "  border: 1px solid #d0d0d0;"
-        "  border-radius: 6px;"
-        "}"
-        "popover modelbutton {"
-        "  color: #333333;"
-        "}"
-        "popover modelbutton:hover {"
-        "  background-color: #e8e8e8;"
-        "}"
-
-        /* -- toolbar -- */
-        ".toolbar {"
-        "  background-color: #f0f0f0;"
-        "  border-bottom: 1px solid #d0d0d0;"
-        "}"
-        ".toolbar button {"
-        "  color: #666666;"
-        "  padding: 4px 10px;"
-        "  min-height: 0;"
-        "  border-radius: 4px;"
-        "}"
-        ".toolbar button:hover {"
-        "  color: #333333;"
-        "  background-color: #e0e0e0;"
-        "}"
-
-        /* -- panel headers -- */
-        ".panel-header {"
-        "  background-color: #e8e8e8;"
-        "  border-bottom: 1px solid #d0d0d0;"
-        "  min-height: 32px;"
-        "}"
-        ".panel-header-label {"
-        "  color: #666666;"
-        "  font-size: 12px;"
-        "  font-weight: 600;"
-        "  text-transform: uppercase;"
-        "  letter-spacing: 0.5px;"
-        "}"
-
-        /* -- file panel -- */
-        ".file-panel {"
-        "  background-color: #f5f5f5;"
-        "  border-right: 1px solid #d0d0d0;"
-        "}"
-
-        /* -- file tree (GtkListView) -- */
-        ".file-tree {"
-        "  background-color: #f5f5f5;"
-        "  color: #555555;"
-        "  font-size: 13px;"
-        "}"
-        "listview.file-tree > row:selected {"
-        "  background-color: #d8e4f0;"
-        "  color: #333333;"
-        "}"
-        "listview.file-tree > row:hover {"
-        "  background-color: #e8e8e8;"
-        "}"
-
-        /* -- editor notebook -- */
-        ".editor-notebook header {"
-        "  background-color: #f0f0f0;"
-        "  border-bottom: 1px solid #d0d0d0;"
-        "}"
-        ".editor-notebook header tab {"
-        "  background-color: #f0f0f0;"
-        "  color: #666666;"
-        "  padding: 4px 12px;"
-        "  border: none;"
-        "  border-bottom: 1px solid transparent;"
-        "  min-height: 28px;"
-        "}"
-        ".editor-notebook header tab:checked {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "  border-bottom: 1px solid #999999;"
-        "}"
-        ".editor-notebook header tab:hover {"
-        "  background-color: #e8e8e8;"
-        "  color: #333333;"
-        "}"
-
-        /* -- tab close button -- */
-        ".tab-close-btn {"
-        "  padding: 0;"
-        "  margin: 0;"
-        "  min-width: 16px;"
-        "  min-height: 16px;"
-        "  opacity: 0.4;"
-        "}"
-        ".tab-close-btn:hover {"
-        "  opacity: 1.0;"
-        "}"
-        ".tab-close-btn image {"
-        "  -gtk-icon-size: 12px;"
-        "}"
-        ".editor-notebook stack {"
-        "  background-color: #ffffff;"
-        "}"
-
-        /* -- text editor -- */
-        "textview {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "  font-size: 15px;"
-        "}"
-        "textview text {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "  caret-color: #4a90d9;"
-        "}"
-        "textview text selection {"
-        "  background-color: #b4d5fe;"
-        "  color: #333333;"
-        "}"
-
-        /* -- line number gutter -- */
-        "gutterrenderer {"
-        "  background-color: #f0f0f0;"
-        "  color: #999999;"
-        "}"
-
-        /* -- terminal panel -- */
-        ".term-panel {"
-        "  background-color: #f5f5f5;"
-        "  border-top: 1px solid #d0d0d0;"
-        "}"
-        ".term-notebook header {"
-        "  background-color: #f0f0f0;"
-        "  border-bottom: 1px solid #d0d0d0;"
-        "}"
-        ".term-notebook header tab {"
-        "  background-color: #f0f0f0;"
-        "  color: #666666;"
-        "  padding: 2px 10px;"
-        "  border: none;"
-        "  border-bottom: 1px solid transparent;"
-        "  min-height: 24px;"
-        "}"
-        ".term-notebook header tab:checked {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "  border-bottom: 1px solid #999999;"
-        "}"
-        ".term-notebook header tab:hover {"
-        "  background-color: #e8e8e8;"
-        "  color: #333333;"
-        "}"
-
-        /* -- status bar -- */
-        ".statusbar {"
-        "  background-color: #e8e8e8;"
-        "  border-top: 1px solid #d0d0d0;"
-        "  min-height: 24px;"
-        "  padding: 2px 12px;"
-        "}"
-        ".statusbar label {"
-        "  font-size: 12px;"
-        "  color: #666666;"
-        "}"
-
-        /* -- scrollbars -- */
-        "scrollbar slider {"
-        "  background-color: #c0c0c0;"
-        "  border-radius: 4px;"
-        "  min-width: 6px;"
-        "  min-height: 6px;"
-        "}"
-        "scrollbar slider:hover {"
-        "  background-color: #a0a0a0;"
-        "}"
-        "scrollbar {"
-        "  background-color: transparent;"
-        "}"
-
-        /* -- paned separator -- */
-        "paned > separator {"
-        "  background-color: #d0d0d0;"
-        "  min-width: 1px;"
-        "  min-height: 1px;"
-        "}"
-
-        /* -- entries / inputs -- */
-        "entry {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "  border: 1px solid #c0c0c0;"
-        "  border-radius: 4px;"
-        "  padding: 4px 8px;"
-        "  min-height: 24px;"
-        "}"
-        "entry:focus-within {"
-        "  border-color: #4a90d9;"
-        "}"
-
-        /* -- spin button -- */
-        "spinbutton {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "  border: 1px solid #c0c0c0;"
-        "  border-radius: 4px;"
-        "}"
-        "spinbutton text {"
-        "  background-color: #ffffff;"
-        "  color: #333333;"
-        "}"
-
-        /* -- search bar -- */
-        ".search-bar {"
-        "  background-color: #f0f0f0;"
-        "  border-bottom: 1px solid #d0d0d0;"
-        "  padding: 4px 8px;"
-        "}"
-        ".search-bar entry {"
-        "  min-width: 260px;"
-        "}"
-        ".search-bar label {"
-        "  font-size: 12px;"
-        "  color: #666666;"
-        "  margin-left: 8px;"
-        "  margin-right: 4px;"
-        "}"
-        ".search-bar button {"
-        "  padding: 2px 6px;"
-        "  min-height: 0;"
-        "}"
-        ;
-
-    gtk_css_provider_load_from_string(css, css_data);
-    gtk_style_context_add_provider_for_display(
-        gdk_display_get_default(),
-        GTK_STYLE_PROVIDER(css),
-        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref(css);
+void reload_theme(EdApp *app)
+{
+    load_css(app->dark_mode);
+    /* switch source view scheme */
+    if (app->dark_mode) {
+        g_free(app->style_scheme);
+        app->style_scheme = g_strdup("Adwaita-dark");
+    }
+    apply_style_scheme(app);
 }
 
 /* ── UI helpers ────────────────────────────────────────────────────── */
@@ -391,6 +280,28 @@ static void on_replace_all_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     search_replace_all((EdApp *)data);
 }
 
+static void on_gs_close_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
+{
+    EdApp *app = data;
+    gtk_revealer_set_reveal_child(
+        GTK_REVEALER(app->global_search_revealer), FALSE);
+}
+
+static gboolean on_global_search_key(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
+                                      guint keyval,
+                                      guint keycode G_GNUC_UNUSED,
+                                      GdkModifierType state G_GNUC_UNUSED,
+                                      gpointer data)
+{
+    EdApp *app = data;
+    if (keyval == GDK_KEY_Escape) {
+        gtk_revealer_set_reveal_child(
+            GTK_REVEALER(app->global_search_revealer), FALSE);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 void build_editor(EdApp *app)
 {
     app->notebook = gtk_notebook_new();
@@ -480,14 +391,74 @@ void build_editor(EdApp *app)
     gtk_widget_add_controller(app->replace_entry, replace_key);
 
     /* overlay: revealer on top of notebook */
-    app->editor_overlay = gtk_overlay_new();
-    gtk_overlay_set_child(GTK_OVERLAY(app->editor_overlay), app->notebook);
+    GtkWidget *nb_overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(nb_overlay), app->notebook);
 
     GtkWidget *revealer_wrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_valign(revealer_wrap, GTK_ALIGN_START);
     gtk_widget_set_halign(revealer_wrap, GTK_ALIGN_END);
     gtk_box_append(GTK_BOX(revealer_wrap), app->search_revealer);
-    gtk_overlay_add_overlay(GTK_OVERLAY(app->editor_overlay), revealer_wrap);
+    gtk_overlay_add_overlay(GTK_OVERLAY(nb_overlay), revealer_wrap);
+
+    /* ── Global search panel ────────────────────────────────────────── */
+    GtkWidget *gs_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(gs_box, "global-search-panel");
+
+    GtkWidget *gs_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(gs_hbox, "search-bar");
+
+    app->global_search_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(app->global_search_entry),
+                                    "Search in files… (Enter to search)");
+    gtk_widget_set_hexpand(app->global_search_entry, TRUE);
+    g_signal_connect(app->global_search_entry, "activate",
+                     G_CALLBACK(on_global_search_activate), app);
+    gtk_box_append(GTK_BOX(gs_hbox), app->global_search_entry);
+
+    GtkWidget *gs_close = gtk_button_new_from_icon_name("window-close-symbolic");
+    gtk_widget_add_css_class(gs_close, "flat");
+    gtk_box_append(GTK_BOX(gs_hbox), gs_close);
+
+    gtk_box_append(GTK_BOX(gs_box), gs_hbox);
+
+    app->global_search_results = gtk_list_box_new();
+    gtk_widget_add_css_class(app->global_search_results, "global-search-results");
+    g_signal_connect(app->global_search_results, "row-activated",
+                     G_CALLBACK(on_global_result_clicked), app);
+
+    app->global_search_scrolled = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->global_search_scrolled),
+                                    GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    gtk_widget_set_size_request(app->global_search_scrolled, -1, 200);
+    gtk_scrolled_window_set_child(
+        GTK_SCROLLED_WINDOW(app->global_search_scrolled),
+        app->global_search_results);
+    gtk_box_append(GTK_BOX(gs_box), app->global_search_scrolled);
+
+    app->global_search_revealer = gtk_revealer_new();
+    gtk_revealer_set_transition_type(GTK_REVEALER(app->global_search_revealer),
+                                      GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP);
+    gtk_revealer_set_reveal_child(GTK_REVEALER(app->global_search_revealer), FALSE);
+    gtk_revealer_set_child(GTK_REVEALER(app->global_search_revealer), gs_box);
+
+    /* close button hides the revealer */
+    g_object_set_data(G_OBJECT(gs_close), "ed-app", app);
+    g_signal_connect(gs_close, "clicked", G_CALLBACK(on_gs_close_clicked), app);
+
+    /* Escape in global search entry hides the panel */
+    GtkEventController *gs_key = gtk_event_controller_key_new();
+    g_object_set_data(G_OBJECT(gs_key), "ed-app", app);
+    g_signal_connect(gs_key, "key-pressed",
+        G_CALLBACK(on_global_search_key), app);
+    gtk_widget_add_controller(app->global_search_entry, gs_key);
+
+    /* wrap everything: notebook overlay + global search revealer */
+    app->editor_overlay = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_vexpand(app->editor_overlay, TRUE);
+    gtk_widget_set_hexpand(app->editor_overlay, TRUE);
+    gtk_box_append(GTK_BOX(app->editor_overlay), nb_overlay);
+    gtk_widget_set_vexpand(nb_overlay, TRUE);
+    gtk_box_append(GTK_BOX(app->editor_overlay), app->global_search_revealer);
 
     add_new_tab(app, NULL);
 }
@@ -540,7 +511,11 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
         add_new_tab(app, NULL);
         return TRUE;
     case GDK_KEY_f:
-        show_search_bar(app);
+    case GDK_KEY_F:
+        if (state & GDK_SHIFT_MASK)
+            show_global_search(app);
+        else
+            show_search_bar(app);
         return TRUE;
     case GDK_KEY_h:
         show_replace_bar(app);
@@ -579,6 +554,12 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
             apply_editor_settings(app);
         }
         return TRUE;
+    case GDK_KEY_backslash:
+        if (state & GDK_SHIFT_MASK)
+            toggle_split_view(app, GTK_ORIENTATION_VERTICAL);
+        else
+            toggle_split_view(app, GTK_ORIENTATION_HORIZONTAL);
+        return TRUE;
     default:
         return FALSE;
     }
@@ -599,6 +580,8 @@ typedef struct {
     GtkWidget *line_number_size_spin;
     GtkWidget *line_height_spin;
     GtkWidget *theme_dropdown;
+    GtkWidget *debounce_spin;
+    GtkWidget *dark_mode_check;
     const char *const *scheme_ids;
 } SettingsDialog;
 
@@ -635,12 +618,22 @@ static void on_settings_apply(GtkButton *btn G_GNUC_UNUSED, gpointer data)
     app->line_height = gtk_spin_button_get_value(
         GTK_SPIN_BUTTON(sd->line_height_spin));
 
+    app->debounce_ms = gtk_spin_button_get_value_as_int(
+        GTK_SPIN_BUTTON(sd->debounce_spin));
+
+    gboolean new_dark = gtk_check_button_get_active(
+        GTK_CHECK_BUTTON(sd->dark_mode_check));
+    gboolean theme_changed = (new_dark != app->dark_mode);
+    app->dark_mode = new_dark;
+
     guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(sd->theme_dropdown));
     if (sd->scheme_ids && sd->scheme_ids[sel]) {
         g_free(app->style_scheme);
         app->style_scheme = g_strdup(sd->scheme_ids[sel]);
     }
 
+    if (theme_changed)
+        load_css(app->dark_mode);
     apply_editor_settings(app);
     apply_style_scheme(app);
     apply_browser_font(app);
@@ -754,6 +747,23 @@ void show_settings_dialog(EdApp *app)
                               app->line_height);
     gtk_box_append(GTK_BOX(ln_box), sd->line_height_spin);
     gtk_box_append(GTK_BOX(vbox), ln_box);
+
+    /* file browser debounce */
+    GtkWidget *db_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *db_lbl = gtk_label_new("File refresh delay (ms)");
+    gtk_widget_add_css_class(db_lbl, "dim-label");
+    gtk_box_append(GTK_BOX(db_box), db_lbl);
+    sd->debounce_spin = gtk_spin_button_new_with_range(100, 2000, 50);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(sd->debounce_spin),
+                              app->debounce_ms);
+    gtk_box_append(GTK_BOX(db_box), sd->debounce_spin);
+    gtk_box_append(GTK_BOX(vbox), db_box);
+
+    /* dark mode toggle */
+    sd->dark_mode_check = gtk_check_button_new_with_label("Dark mode");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(sd->dark_mode_check),
+                                app->dark_mode);
+    gtk_box_append(GTK_BOX(vbox), sd->dark_mode_check);
 
     /* theme dropdown */
     GtkWidget *theme_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
@@ -1099,6 +1109,110 @@ static GMenuModel *build_menubar(void)
     return G_MENU_MODEL(menubar);
 }
 
+/* ── Session save / restore ─────────────────────────────────────────── */
+
+static char *session_path(void)
+{
+    char *dir = g_build_filename(g_get_user_config_dir(), "ed", NULL);
+    g_mkdir_with_parents(dir, 0755);
+    char *path = g_build_filename(dir, "session.ini", NULL);
+    g_free(dir);
+    return path;
+}
+
+static void save_session(EdApp *app)
+{
+    GKeyFile *kf = g_key_file_new();
+    int n = 0;
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        if (!t->filepath) continue;        /* skip untitled tabs */
+        if (t->mmap_data) continue;         /* skip mmap viewers */
+
+        char key[64];
+        g_snprintf(key, sizeof(key), "tab%d", n);
+        g_key_file_set_string(kf, "session", key, t->filepath);
+
+        /* save cursor position */
+        GtkTextIter iter;
+        GtkTextBuffer *buf = GTK_TEXT_BUFFER(t->buffer);
+        gtk_text_buffer_get_iter_at_mark(buf, &iter,
+            gtk_text_buffer_get_insert(buf));
+        int line = gtk_text_iter_get_line(&iter);
+        int col  = gtk_text_iter_get_line_offset(&iter);
+
+        g_snprintf(key, sizeof(key), "tab%d-line", n);
+        g_key_file_set_integer(kf, "session", key, line);
+        g_snprintf(key, sizeof(key), "tab%d-col", n);
+        g_key_file_set_integer(kf, "session", key, col);
+        n++;
+    }
+    g_key_file_set_integer(kf, "session", "count", n);
+
+    /* save active tab index */
+    int current = gtk_notebook_get_current_page(GTK_NOTEBOOK(app->notebook));
+    g_key_file_set_integer(kf, "session", "active", current);
+
+    char *path = session_path();
+    g_key_file_save_to_file(kf, path, NULL);
+    g_free(path);
+    g_key_file_free(kf);
+}
+
+static void restore_session(EdApp *app)
+{
+    char *path = session_path();
+    GKeyFile *kf = g_key_file_new();
+    if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL)) {
+        g_free(path);
+        g_key_file_free(kf);
+        return;
+    }
+    g_free(path);
+
+    int count = g_key_file_get_integer(kf, "session", "count", NULL);
+    for (int i = 0; i < count; i++) {
+        char key[64];
+        g_snprintf(key, sizeof(key), "tab%d", i);
+        char *filepath = g_key_file_get_string(kf, "session", key, NULL);
+        if (!filepath) continue;
+
+        /* skip files that no longer exist (local only) */
+        if (filepath[0] == '/' && !g_file_test(filepath, G_FILE_TEST_EXISTS)) {
+            g_free(filepath);
+            continue;
+        }
+
+        if (app->ssh_connected && filepath[0] != '/')
+            open_remote_file_in_tab(app, filepath);
+        else
+            open_file_in_tab(app, filepath);
+
+        /* restore cursor position */
+        TabInfo *tab = get_current_tab(app);
+        if (tab && tab->buffer) {
+            g_snprintf(key, sizeof(key), "tab%d-line", i);
+            int line = g_key_file_get_integer(kf, "session", key, NULL);
+            g_snprintf(key, sizeof(key), "tab%d-col", i);
+            int col = g_key_file_get_integer(kf, "session", key, NULL);
+
+            GtkTextIter iter;
+            gtk_text_buffer_get_iter_at_line_offset(
+                GTK_TEXT_BUFFER(tab->buffer), &iter, line, col);
+            gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(tab->buffer), &iter);
+        }
+        g_free(filepath);
+    }
+
+    /* restore active tab */
+    int active = g_key_file_get_integer(kf, "session", "active", NULL);
+    int pages = gtk_notebook_get_n_pages(GTK_NOTEBOOK(app->notebook));
+    if (active >= 0 && active < pages)
+        gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), active);
+
+    g_key_file_free(kf);
+}
+
 /* ── Window close guard ────────────────────────────────────────────── */
 
 static void on_window_close_response(GObject *source, GAsyncResult *result,
@@ -1118,9 +1232,11 @@ static void on_window_close_response(GObject *source, GAsyncResult *result,
                 save_current_tab(app);
             }
         }
+        save_session(app);
         gtk_window_destroy(GTK_WINDOW(app->window));
     } else if (choice == 1) {
         /* Discard All */
+        save_session(app);
         gtk_window_destroy(GTK_WINDOW(app->window));
     }
     /* Cancel: do nothing */
@@ -1137,7 +1253,7 @@ static gboolean on_window_close_request(GtkWindow *win G_GNUC_UNUSED,
         TabInfo *t = g_ptr_array_index(app->tabs, i);
         if (t->modified) unsaved++;
     }
-    if (unsaved == 0) return FALSE; /* allow close */
+    if (unsaved == 0) { save_session(app); return FALSE; } /* allow close */
 
     char *msg = g_strdup_printf("You have %d unsaved file%s.",
                                  unsaved, unsaved > 1 ? "s" : "");
@@ -1179,6 +1295,8 @@ static void save_settings(EdApp *app)
     g_key_file_set_integer(kf, "browser", "font-size",   app->browser_font_size);
     g_key_file_set_string(kf,  "terminal", "font",      app->terminal_font);
     g_key_file_set_integer(kf, "terminal", "font-size",  app->terminal_font_size);
+    g_key_file_set_integer(kf, "browser", "debounce-ms", app->debounce_ms);
+    g_key_file_set_boolean(kf, "editor", "dark-mode", app->dark_mode);
 
     char *path = settings_path();
     g_key_file_save_to_file(kf, path, NULL);
@@ -1214,6 +1332,12 @@ static void load_settings(EdApp *app)
     s = g_key_file_get_string(kf, "terminal", "font", NULL);
     if (s) { g_free(app->terminal_font); app->terminal_font = s; }
     app->terminal_font_size = g_key_file_get_integer(kf, "terminal", "font-size", NULL) ?: app->terminal_font_size;
+    {
+        int db = g_key_file_get_integer(kf, "browser", "debounce-ms", NULL);
+        if (db >= 100 && db <= 2000) app->debounce_ms = db;
+    }
+    if (g_key_file_has_key(kf, "editor", "dark-mode", NULL))
+        app->dark_mode = g_key_file_get_boolean(kf, "editor", "dark-mode", NULL);
 
     g_key_file_free(kf);
 }
@@ -1225,7 +1349,7 @@ static void activate(GtkApplication *gtkapp, gpointer data)
     EdApp *app = data;
     app->app = gtkapp;
 
-    load_css();
+    load_css(app->dark_mode);
 
     /* actions & menubar */
     g_action_map_add_action_entries(G_ACTION_MAP(gtkapp), app_actions,
@@ -1294,6 +1418,7 @@ static void activate(GtkApplication *gtkapp, gpointer data)
     gtk_box_append(GTK_BOX(vbox), app->statusbar);
 
     update_statusbar(app);
+    restore_session(app);
     gtk_window_present(GTK_WINDOW(app->window));
 }
 
@@ -1305,7 +1430,10 @@ int main(int argc, char *argv[])
     app.inotify_fd = -1;
     app.inotify_wd = -1;
     app.tabs = g_ptr_array_new();
+    app.tab_map = g_hash_table_new(g_direct_hash, g_direct_equal);
+    app.git_statuses = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     app.ssh_port = 22;
+    app.debounce_ms = 300;
     app.editor_font = g_strdup("Monospace");
     app.editor_font_size = 15;
     app.browser_font = g_strdup("Sans");
@@ -1334,6 +1462,9 @@ int main(int argc, char *argv[])
         g_free(t);
     }
     g_ptr_array_free(app.tabs, TRUE);
+    g_hash_table_destroy(app.tab_map);
+    g_hash_table_destroy(app.git_statuses);
+    g_free(app.git_root);
     g_free(app.ssh_host);
     g_free(app.ssh_user);
     g_free(app.ssh_ctl_path);
@@ -1350,6 +1481,7 @@ int main(int argc, char *argv[])
     g_free(app.browser_font);
     g_free(app.terminal_font);
     g_free(app.style_scheme);
+    g_clear_object(&app.word_provider);
     g_clear_object(&app.search_settings);
     g_clear_object(&app.context_item);
     g_free(app.context_parent_dir);

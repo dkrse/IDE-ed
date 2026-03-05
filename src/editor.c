@@ -1,7 +1,10 @@
 #include "ed.h"
 
-#define FILE_SIZE_WARN  (10 * 1024 * 1024)   /* 10 MB — disable highlighting */
-#define FILE_SIZE_MAX   (50 * 1024 * 1024)   /* 50 MB — refuse to open */
+#define FILE_SIZE_WARN  (10 * 1024 * 1024)   /* 10 MB — incremental highlighting */
+#define FILE_SIZE_HUGE  (50 * 1024 * 1024)   /* 50 MB — mmap virtual viewer */
+#define FILE_SIZE_MAX  (2048LL * 1024 * 1024) /* 2 GB — absolute max for mmap */
+#define STREAM_CHUNK_SIZE (64 * 1024)        /* 64 KB chunks for streamed reads */
+#define MMAP_WINDOW_LINES 500                /* lines loaded around viewport */
 
 static void draw_match_marks(GtkDrawingArea *area, cairo_t *cr,
                               int width, int height, gpointer data);
@@ -13,10 +16,10 @@ typedef struct {
     EdApp *app;
     GtkWidget *page_widget;
     char *filepath;
+    gboolean large_file;
 } AsyncRemoteCtx;
-static void on_remote_file_read_finish(GObject *source, GAsyncResult *result,
-                                        gpointer data);
-
+static void start_streamed_remote_read(AsyncRemoteCtx *ctx);
+static void mmap_cleanup(TabInfo *tab);
 /* ── Helpers ───────────────────────────────────────────────────────── */
 
 TabInfo *get_tab(EdApp *app, int index)
@@ -26,17 +29,18 @@ TabInfo *get_tab(EdApp *app, int index)
     return g_ptr_array_index(app->tabs, index);
 }
 
+TabInfo *find_tab_by_widget(EdApp *app, GtkWidget *page_w)
+{
+    if (!page_w) return NULL;
+    return g_hash_table_lookup(app->tab_map, page_w);
+}
+
 TabInfo *get_current_tab(EdApp *app)
 {
     int page = gtk_notebook_get_current_page(GTK_NOTEBOOK(app->notebook));
     if (page < 0) return NULL;
     GtkWidget *page_w = gtk_notebook_get_nth_page(GTK_NOTEBOOK(app->notebook), page);
-    if (!page_w) return NULL;
-    for (guint i = 0; i < app->tabs->len; i++) {
-        TabInfo *t = g_ptr_array_index(app->tabs, i);
-        if (t->page_widget == page_w) return t;
-    }
-    return NULL;
+    return find_tab_by_widget(app, page_w);
 }
 
 void update_tab_label(TabInfo *tab)
@@ -69,6 +73,10 @@ void close_tab_immediate(EdApp *app, TabInfo *tab)
     if (page < 0) return;
 
     /* cleanup resources while tab is still valid */
+    if (app->word_provider && tab->buffer)
+        gtk_source_completion_words_unregister(app->word_provider,
+            GTK_TEXT_BUFFER(tab->buffer));
+    mmap_cleanup(tab);
     g_clear_object(&tab->search_ctx);
     g_free(tab->match_lines);
     tab->match_lines = NULL;
@@ -77,7 +85,8 @@ void close_tab_immediate(EdApp *app, TabInfo *tab)
         g_clear_object(&tab->file_monitor);
     }
 
-    /* remove from array FIRST to prevent stale access from switch-page signal */
+    /* remove from array and hash map FIRST to prevent stale access from switch-page signal */
+    g_hash_table_remove(app->tab_map, tab->page_widget);
     g_ptr_array_remove(app->tabs, tab);
 
     /* remove notebook page (may trigger switch-page, but tab is already gone from array) */
@@ -152,12 +161,7 @@ static void on_tab_close_clicked(GtkButton *btn, gpointer data G_GNUC_UNUSED)
     EdApp *app = g_object_get_data(G_OBJECT(btn), "ed-app");
     GtkWidget *page_w = g_object_get_data(G_OBJECT(btn), "ed-page");
 
-    /* find TabInfo by widget pointer */
-    TabInfo *tab = NULL;
-    for (guint i = 0; i < app->tabs->len; i++) {
-        TabInfo *t = g_ptr_array_index(app->tabs, i);
-        if (t->page_widget == page_w) { tab = t; break; }
-    }
+    TabInfo *tab = find_tab_by_widget(app, page_w);
     if (!tab) return;
 
     close_tab_with_confirm(app, tab);
@@ -227,6 +231,7 @@ int add_new_tab(EdApp *app, const char *filepath)
     gtk_box_append(GTK_BOX(tab->label_box), close_btn);
 
     g_ptr_array_add(app->tabs, tab);
+    g_hash_table_insert(app->tab_map, tab->page_widget, tab);
     int index = app->tabs->len - 1;
 
     g_signal_connect(tab->buffer, "changed",
@@ -237,6 +242,18 @@ int add_new_tab(EdApp *app, const char *filepath)
     g_object_set_data(G_OBJECT(close_btn), "ed-app", app);
     g_object_set_data(G_OBJECT(close_btn), "ed-page", tab->page_widget);
     g_signal_connect(close_btn, "clicked", G_CALLBACK(on_tab_close_clicked), NULL);
+
+    /* enable word completion */
+    GtkSourceCompletion *completion = gtk_source_view_get_completion(tab->view);
+    if (!app->word_provider) {
+        app->word_provider = gtk_source_completion_words_new("Words");
+        g_object_set(app->word_provider,
+                     "minimum-word-size", (guint)3, NULL);
+    }
+    gtk_source_completion_words_register(app->word_provider,
+        GTK_TEXT_BUFFER(tab->buffer));
+    gtk_source_completion_add_provider(completion,
+        GTK_SOURCE_COMPLETION_PROVIDER(app->word_provider));
 
     gtk_notebook_append_page(GTK_NOTEBOOK(app->notebook),
                              tab->page_widget, tab->label_box);
@@ -259,18 +276,14 @@ typedef struct {
     EdApp *app;
     GtkWidget *page_widget; /* to find tab by widget if index shifts */
     gboolean large_file;    /* skip syntax highlighting */
+    gint64 total_size;      /* file size for progress display, -1 if unknown */
 } AsyncLoadCtx;
 
 static void finish_load_into_tab(EdApp *app, GtkWidget *page_w,
                                  char *contents, gsize len,
                                  gboolean large_file)
 {
-    /* find tab by page widget (index may have shifted) */
-    TabInfo *tab = NULL;
-    for (guint i = 0; i < app->tabs->len; i++) {
-        TabInfo *t = g_ptr_array_index(app->tabs, i);
-        if (t->page_widget == page_w) { tab = t; break; }
-    }
+    TabInfo *tab = find_tab_by_widget(app, page_w);
     if (!tab) { g_free(contents); return; }
 
     if (!g_utf8_validate(contents, len, NULL)) {
@@ -283,18 +296,33 @@ static void finish_load_into_tab(EdApp *app, GtkWidget *page_w,
     /* block changed signal during load */
     g_signal_handlers_block_by_func(tab->buffer, on_buffer_changed, tab);
 
-    if (large_file) {
-        /* disable syntax highlighting for large files */
-        gtk_source_buffer_set_language(tab->buffer, NULL);
-        gtk_source_buffer_set_highlight_syntax(tab->buffer, FALSE);
-    } else if (tab->filepath) {
+    if (tab->filepath) {
         GtkSourceLanguageManager *lm = gtk_source_language_manager_get_default();
         GtkSourceLanguage *lang = gtk_source_language_manager_guess_language(lm, tab->filepath, NULL);
-        gtk_source_buffer_set_language(tab->buffer, lang);
-        gtk_source_buffer_set_highlight_syntax(tab->buffer, lang != NULL);
+        if (large_file) {
+            /* for large files: disable highlighting BEFORE text insertion,
+               set language AFTER — this lets GtkSourceView scan lazily
+               (only visible region + margins) instead of full-buffer scan */
+            gtk_source_buffer_set_highlight_syntax(tab->buffer, FALSE);
+            gtk_source_buffer_set_language(tab->buffer, NULL);
+        } else {
+            gtk_source_buffer_set_language(tab->buffer, lang);
+            gtk_source_buffer_set_highlight_syntax(tab->buffer, lang != NULL);
+        }
     }
 
     gtk_text_buffer_set_text(GTK_TEXT_BUFFER(tab->buffer), contents, (int)len);
+
+    /* for large files: enable highlighting AFTER text insertion so the engine
+       only processes visible regions incrementally, not the entire buffer */
+    if (large_file && tab->filepath) {
+        GtkSourceLanguageManager *lm = gtk_source_language_manager_get_default();
+        GtkSourceLanguage *lang = gtk_source_language_manager_guess_language(lm, tab->filepath, NULL);
+        if (lang) {
+            gtk_source_buffer_set_language(tab->buffer, lang);
+            gtk_source_buffer_set_highlight_syntax(tab->buffer, TRUE);
+        }
+    }
     tab->modified = FALSE;
     update_tab_label(tab);
 
@@ -358,15 +386,11 @@ void reload_tab_if_changed(EdApp *app, TabInfo *tab)
     if (!tab || !tab->filepath || tab->modified) return;
 
     if (app->ssh_connected) {
-        char *q = g_shell_quote(tab->filepath);
-        char *cmd = g_strdup_printf("cat %s", q);
-        g_free(q);
         AsyncRemoteCtx *ctx = g_new0(AsyncRemoteCtx, 1);
         ctx->app = app;
         ctx->page_widget = tab->page_widget;
         ctx->filepath = g_strdup(tab->filepath);
-        ssh_run_async(app, cmd, on_remote_file_read_finish, ctx);
-        g_free(cmd);
+        start_streamed_remote_read(ctx);
     }
     /* local files are handled by GFileMonitor — no reload needed here */
 }
@@ -403,12 +427,7 @@ static void on_ssh_batch_stat_finish(GObject *source G_GNUC_UNUSED,
 
         GtkWidget *pw = g_ptr_array_index(ctx->tabs_snapshot, i);
 
-        /* find the tab (it may have been closed) */
-        TabInfo *tab = NULL;
-        for (guint j = 0; j < ctx->app->tabs->len; j++) {
-            TabInfo *t = g_ptr_array_index(ctx->app->tabs, j);
-            if (t->page_widget == pw) { tab = t; break; }
-        }
+        TabInfo *tab = find_tab_by_widget(ctx->app, pw);
         if (!tab) continue;
 
         if (ctx->old_mtimes[i] > 0 && new_mtime != ctx->old_mtimes[i]
@@ -465,13 +484,8 @@ static gboolean on_ssh_poll_tick(gpointer data)
     gint64 *old_mtimes = g_new0(gint64, count);
     for (guint i = 0; i < count; i++) {
         GtkWidget *pw = g_ptr_array_index(tabs_pw, i);
-        for (guint j = 0; j < app->tabs->len; j++) {
-            TabInfo *t = g_ptr_array_index(app->tabs, j);
-            if (t->page_widget == pw) {
-                old_mtimes[i] = t->remote_mtime;
-                break;
-            }
-        }
+        TabInfo *t = find_tab_by_widget(app, pw);
+        if (t) old_mtimes[i] = t->remote_mtime;
     }
 
     SshBatchStatCtx *ctx = g_new0(SshBatchStatCtx, 1);
@@ -503,6 +517,9 @@ void stop_ssh_file_polling(EdApp *app)
 
 /* ── Async local file I/O ──────────────────────────────────────────── */
 
+/* ── Streamed local file reading ────────────────────────────────────── */
+
+/* Simple one-shot async load — used for auto-reload on file change */
 static void on_local_file_read_finish(GObject *source, GAsyncResult *result,
                                       gpointer data)
 {
@@ -512,7 +529,6 @@ static void on_local_file_read_finish(GObject *source, GAsyncResult *result,
     char *contents = NULL;
     gsize len = 0;
 
-    /* g_file_load_contents_finish gives us the full contents */
     if (!g_file_load_contents_finish(gfile, result, &contents, &len, NULL, &err)) {
         g_warning("Async read failed: %s", err->message);
         g_error_free(err);
@@ -522,6 +538,99 @@ static void on_local_file_read_finish(GObject *source, GAsyncResult *result,
 
     finish_load_into_tab(ctx->app, ctx->page_widget, contents, len, ctx->large_file);
     g_free(ctx);
+}
+
+typedef struct {
+    AsyncLoadCtx *load_ctx;
+    GInputStream *stream;
+    GByteArray *accum;
+    gint64 total_size; /* for progress, -1 if unknown */
+} LocalStreamCtx;
+
+static void local_stream_read_next(LocalStreamCtx *lctx);
+
+static void on_local_stream_chunk(GObject *source, GAsyncResult *result,
+                                   gpointer data)
+{
+    LocalStreamCtx *lctx = data;
+    GError *err = NULL;
+    GBytes *bytes = g_input_stream_read_bytes_finish(
+        G_INPUT_STREAM(source), result, &err);
+
+    if (!bytes || g_bytes_get_size(bytes) == 0) {
+        if (bytes) g_bytes_unref(bytes);
+        g_clear_error(&err);
+
+        char *contents = g_strndup((char *)lctx->accum->data, lctx->accum->len);
+        gsize len = lctx->accum->len;
+
+        finish_load_into_tab(lctx->load_ctx->app, lctx->load_ctx->page_widget,
+                             contents, len, lctx->load_ctx->large_file);
+
+        g_byte_array_free(lctx->accum, TRUE);
+        g_object_unref(lctx->stream);
+        g_free(lctx->load_ctx);
+        g_free(lctx);
+        return;
+    }
+
+    gsize chunk_size;
+    const guint8 *chunk_data = g_bytes_get_data(bytes, &chunk_size);
+    g_byte_array_append(lctx->accum, chunk_data, chunk_size);
+    g_bytes_unref(bytes);
+
+    /* progress feedback for large files (>1 MB accumulated) */
+    if (lctx->accum->len > 1024 * 1024) {
+        double mb = lctx->accum->len / (1024.0 * 1024.0);
+        TabInfo *t = find_tab_by_widget(lctx->load_ctx->app, lctx->load_ctx->page_widget);
+        if (t) {
+            g_signal_handlers_block_by_func(t->buffer, on_buffer_changed, t);
+            char progress[64];
+            if (lctx->total_size > 0) {
+                double pct = 100.0 * lctx->accum->len / lctx->total_size;
+                snprintf(progress, sizeof(progress),
+                         "Loading… %.1f MB (%.0f%%)", mb, pct);
+            } else {
+                snprintf(progress, sizeof(progress),
+                         "Loading… %.1f MB", mb);
+            }
+            gtk_text_buffer_set_text(GTK_TEXT_BUFFER(t->buffer), progress, -1);
+            g_signal_handlers_unblock_by_func(t->buffer, on_buffer_changed, t);
+        }
+    }
+
+    local_stream_read_next(lctx);
+}
+
+static void local_stream_read_next(LocalStreamCtx *lctx)
+{
+    g_input_stream_read_bytes_async(lctx->stream, STREAM_CHUNK_SIZE,
+                                    G_PRIORITY_DEFAULT, NULL,
+                                    on_local_stream_chunk, lctx);
+}
+
+static void on_local_file_opened(GObject *source, GAsyncResult *result,
+                                  gpointer data)
+{
+    AsyncLoadCtx *ctx = data;
+    GFile *gfile = G_FILE(source);
+    GError *err = NULL;
+    GFileInputStream *fis = g_file_read_finish(gfile, result, &err);
+
+    if (!fis) {
+        g_warning("Failed to open file: %s", err->message);
+        g_error_free(err);
+        g_free(ctx);
+        return;
+    }
+
+    LocalStreamCtx *lctx = g_new0(LocalStreamCtx, 1);
+    lctx->load_ctx = ctx;
+    lctx->stream = G_INPUT_STREAM(fis); /* takes ownership */
+    lctx->accum = g_byte_array_new();
+    lctx->total_size = ctx->total_size;
+
+    local_stream_read_next(lctx);
 }
 
 void open_file_in_tab(EdApp *app, const char *filepath)
@@ -544,6 +653,11 @@ void open_file_in_tab(EdApp *app, const char *filepath)
         g_warning("File too large (%ld bytes): %s", (long)st.st_size, filepath);
         return;
     }
+    /* huge files (>50 MB) → mmap virtual viewer */
+    if (have_stat && st.st_size > FILE_SIZE_HUGE) {
+        open_huge_file_in_tab(app, filepath);
+        return;
+    }
     gboolean large_file = (have_stat && st.st_size > FILE_SIZE_WARN);
 
     /* create tab immediately with "Loading..." placeholder */
@@ -557,9 +671,11 @@ void open_file_in_tab(EdApp *app, const char *filepath)
     ctx->app = app;
     ctx->page_widget = tab->page_widget;
     ctx->large_file = large_file;
+    ctx->total_size = have_stat ? st.st_size : -1;
 
     GFile *gfile = g_file_new_for_path(filepath);
-    g_file_load_contents_async(gfile, NULL, on_local_file_read_finish, ctx);
+    g_file_read_async(gfile, G_PRIORITY_DEFAULT, NULL,
+                      on_local_file_opened, ctx);
     g_object_unref(gfile);
 }
 
@@ -576,13 +692,8 @@ static void on_remote_mtime_finish(GObject *source G_GNUC_UNUSED,
     if (output) {
         gint64 mt = g_ascii_strtoll(g_strstrip(output), NULL, 10);
         if (mt > 0) {
-            for (guint i = 0; i < ctx->app->tabs->len; i++) {
-                TabInfo *t = g_ptr_array_index(ctx->app->tabs, i);
-                if (t->page_widget == ctx->page_widget) {
-                    t->remote_mtime = mt;
-                    break;
-                }
-            }
+            TabInfo *t = find_tab_by_widget(ctx->app, ctx->page_widget);
+            if (t) t->remote_mtime = mt;
         }
         g_free(output);
     } else {
@@ -593,39 +704,151 @@ static void on_remote_mtime_finish(GObject *source G_GNUC_UNUSED,
     g_free(ctx);
 }
 
-static void on_remote_file_read_finish(GObject *source G_GNUC_UNUSED,
-                                       GAsyncResult *result,
-                                       gpointer data)
-{
-    AsyncRemoteCtx *ctx = data;
-    GError *err = NULL;
-    char *contents = ssh_run_async_finish(result, &err);
+/* ── Streamed SSH file reading ──────────────────────────────────────── */
 
-    if (!contents) {
-        g_warning("Failed to read remote file %s: %s",
-                  ctx->filepath, err ? err->message : "unknown");
+typedef struct {
+    AsyncRemoteCtx *remote_ctx;
+    GSubprocess *proc;
+    GInputStream *stream;
+    GByteArray *accum;
+} StreamReadCtx;
+
+static void stream_read_next_chunk(StreamReadCtx *sctx);
+
+static void on_stream_chunk_ready(GObject *source, GAsyncResult *result,
+                                   gpointer data)
+{
+    StreamReadCtx *sctx = data;
+    GError *err = NULL;
+    GBytes *bytes = g_input_stream_read_bytes_finish(
+        G_INPUT_STREAM(source), result, &err);
+
+    if (!bytes || g_bytes_get_size(bytes) == 0) {
+        /* EOF or error — finalize */
+        if (bytes) g_bytes_unref(bytes);
         g_clear_error(&err);
+
+        /* done reading — assemble result */
+        char *contents = g_strndup((char *)sctx->accum->data, sctx->accum->len);
+        gsize len = sctx->accum->len;
+
+        finish_load_into_tab(sctx->remote_ctx->app,
+                             sctx->remote_ctx->page_widget,
+                             contents, len,
+                             sctx->remote_ctx->large_file);
+
+        /* fetch mtime asynchronously */
+        if (sctx->remote_ctx->filepath) {
+            char *q = g_shell_quote(sctx->remote_ctx->filepath);
+            char *stat_cmd = g_strdup_printf("stat -c %%Y %s 2>/dev/null", q);
+            g_free(q);
+            ssh_run_async(sctx->remote_ctx->app, stat_cmd,
+                          on_remote_mtime_finish, sctx->remote_ctx);
+            g_free(stat_cmd);
+        } else {
+            g_free(sctx->remote_ctx->filepath);
+            g_free(sctx->remote_ctx);
+        }
+
+        g_byte_array_free(sctx->accum, TRUE);
+        g_object_unref(sctx->proc);
+        g_free(sctx);
+        return;
+    }
+
+    /* accumulate chunk */
+    gsize chunk_size;
+    const guint8 *chunk_data = g_bytes_get_data(bytes, &chunk_size);
+    g_byte_array_append(sctx->accum, chunk_data, chunk_size);
+    g_bytes_unref(bytes);
+
+    /* update tab with download progress */
+    {
+        double mb = sctx->accum->len / (1024.0 * 1024.0);
+        TabInfo *t = find_tab_by_widget(sctx->remote_ctx->app, sctx->remote_ctx->page_widget);
+        if (t) {
+            g_signal_handlers_block_by_func(t->buffer, on_buffer_changed, t);
+            char progress[64];
+            snprintf(progress, sizeof(progress), "Loading… %.1f MB", mb);
+            gtk_text_buffer_set_text(GTK_TEXT_BUFFER(t->buffer), progress, -1);
+            g_signal_handlers_unblock_by_func(t->buffer, on_buffer_changed, t);
+        }
+    }
+
+    /* read next chunk */
+    stream_read_next_chunk(sctx);
+}
+
+static void stream_read_next_chunk(StreamReadCtx *sctx)
+{
+    g_input_stream_read_bytes_async(sctx->stream, STREAM_CHUNK_SIZE,
+                                    G_PRIORITY_DEFAULT, NULL,
+                                    on_stream_chunk_ready, sctx);
+}
+
+static void start_streamed_remote_read(AsyncRemoteCtx *ctx)
+{
+    char *q_path = g_shell_quote(ctx->filepath);
+    char *remote_cmd = g_strdup_printf("cat %s", q_path);
+    g_free(q_path);
+
+    GSubprocess *proc = ssh_spawn_for_stdout(ctx->app, remote_cmd);
+    g_free(remote_cmd);
+
+    if (!proc) {
+        g_warning("Failed to spawn SSH for %s", ctx->filepath);
         g_free(ctx->filepath);
         g_free(ctx);
         return;
     }
 
-    finish_load_into_tab(ctx->app, ctx->page_widget, contents, strlen(contents), FALSE);
+    StreamReadCtx *sctx = g_new0(StreamReadCtx, 1);
+    sctx->remote_ctx = ctx;
+    sctx->proc = proc; /* takes ownership */
+    sctx->stream = g_subprocess_get_stdout_pipe(proc);
+    sctx->accum = g_byte_array_new();
 
-    /* fetch mtime asynchronously (no UI blocking) */
-    if (ctx->filepath) {
-        char *q = g_shell_quote(ctx->filepath);
-        char *stat_cmd = g_strdup_printf("stat -c %%Y %s 2>/dev/null", q);
-        g_free(q);
+    stream_read_next_chunk(sctx);
+}
 
-        /* reuse ctx for mtime callback — it still has app, page_widget, filepath */
-        ssh_run_async(ctx->app, stat_cmd, on_remote_mtime_finish, ctx);
-        g_free(stat_cmd);
-        /* ctx freed in on_remote_mtime_finish */
+/* Async callback for remote file size check — decides whether to proceed with cat */
+static void on_remote_stat_size_finish(GObject *source G_GNUC_UNUSED,
+                                        GAsyncResult *result, gpointer data)
+{
+    AsyncRemoteCtx *ctx = data;
+    GError *err = NULL;
+    char *output = ssh_run_async_finish(result, &err);
+
+    if (output) {
+        gint64 size = g_ascii_strtoll(g_strstrip(output), NULL, 10);
+        g_free(output);
+
+        if (size > FILE_SIZE_HUGE) {
+            g_warning("Remote file too large (%ld bytes): %s",
+                      (long)size, ctx->filepath);
+            /* update tab to show error */
+            TabInfo *t = find_tab_by_widget(ctx->app, ctx->page_widget);
+            if (t) {
+                g_signal_handlers_block_by_func(t->buffer, on_buffer_changed, t);
+                gtk_text_buffer_set_text(GTK_TEXT_BUFFER(t->buffer),
+                    "Remote file too large (>50 MB)", -1);
+                g_signal_handlers_unblock_by_func(t->buffer, on_buffer_changed, t);
+            }
+            g_free(ctx->filepath);
+            g_free(ctx);
+            return;
+        }
+
+        /* mark as large file so finish_load_into_tab disables highlighting */
+        if (size > FILE_SIZE_WARN)
+            ctx->large_file = TRUE;
     } else {
-        g_free(ctx->filepath);
-        g_free(ctx);
+        /* stat failed — proceed anyway (file may not support stat) */
+        g_clear_error(&err);
     }
+
+    /* proceed to read the file via streamed download */
+    start_streamed_remote_read(ctx);
 }
 
 void open_remote_file_in_tab(EdApp *app, const char *filepath)
@@ -653,11 +876,221 @@ void open_remote_file_in_tab(EdApp *app, const char *filepath)
     ctx->page_widget = tab->page_widget;
     ctx->filepath = g_strdup(filepath);
 
+    /* first check file size asynchronously, then read */
     char *q_path = g_shell_quote(filepath);
-    char *remote_cmd = g_strdup_printf("cat %s", q_path);
+    char *stat_cmd = g_strdup_printf("stat -c %%s %s 2>/dev/null", q_path);
     g_free(q_path);
-    ssh_run_async(app, remote_cmd, on_remote_file_read_finish, ctx);
-    g_free(remote_cmd);
+    ssh_run_async(app, stat_cmd, on_remote_stat_size_finish, ctx);
+    g_free(stat_cmd);
+}
+
+/* ── Mmap virtual viewer for huge files ─────────────────────────────── */
+
+/* Build line offset index from mmap'd data */
+static void mmap_build_line_index(TabInfo *tab)
+{
+    /* count lines first */
+    guint count = 1;
+    for (gsize i = 0; i < tab->mmap_size; i++) {
+        if (tab->mmap_data[i] == '\n')
+            count++;
+    }
+
+    tab->mmap_line_offsets = g_new(gsize, count + 1);
+    tab->mmap_line_offsets[0] = 0;
+    guint idx = 1;
+    for (gsize i = 0; i < tab->mmap_size; i++) {
+        if (tab->mmap_data[i] == '\n' && idx < count)
+            tab->mmap_line_offsets[idx++] = i + 1;
+    }
+    tab->mmap_line_count = count;
+}
+
+/* Load a window of lines from the mmap into the buffer */
+static void mmap_load_visible_window(TabInfo *tab, guint center_line)
+{
+    guint half = MMAP_WINDOW_LINES / 2;
+    guint start = center_line > half ? center_line - half : 0;
+    guint end = start + MMAP_WINDOW_LINES;
+    if (end > tab->mmap_line_count) {
+        end = tab->mmap_line_count;
+        if (end > MMAP_WINDOW_LINES)
+            start = end - MMAP_WINDOW_LINES;
+        else
+            start = 0;
+    }
+
+    /* skip if already showing this range */
+    if (start == tab->mmap_visible_start && end == tab->mmap_visible_end)
+        return;
+
+    tab->mmap_visible_start = start;
+    tab->mmap_visible_end = end;
+
+    /* extract text from mmap */
+    gsize byte_start = tab->mmap_line_offsets[start];
+    gsize byte_end = (end < tab->mmap_line_count)
+        ? tab->mmap_line_offsets[end]
+        : tab->mmap_size;
+    gsize len = byte_end - byte_start;
+
+    /* block signals, set text, unblock */
+    g_signal_handlers_block_by_func(tab->buffer, on_buffer_changed, tab);
+
+    char *chunk = g_strndup(tab->mmap_data + byte_start, len);
+    if (!g_utf8_validate(chunk, len, NULL)) {
+        char *valid = g_utf8_make_valid(chunk, len);
+        g_free(chunk);
+        chunk = valid;
+    }
+    gtk_text_buffer_set_text(GTK_TEXT_BUFFER(tab->buffer), chunk, -1);
+    g_free(chunk);
+
+    g_signal_handlers_unblock_by_func(tab->buffer, on_buffer_changed, tab);
+
+    /* update info bar */
+    if (tab->mmap_info_bar) {
+        char info[128];
+        double mb = tab->mmap_size / (1024.0 * 1024.0);
+        snprintf(info, sizeof(info), "Lines %u–%u of %u  (%.1f MB, read-only)",
+                 start + 1, end, tab->mmap_line_count, mb);
+        gtk_label_set_text(GTK_LABEL(tab->mmap_info_bar), info);
+    }
+}
+
+/* Called when the scrollbar adjustment value changes */
+static void on_mmap_scroll_changed(GtkAdjustment *adj, gpointer data)
+{
+    TabInfo *tab = data;
+    if (!tab->mmap_data) return;
+
+    double value = gtk_adjustment_get_value(adj);
+    double page = gtk_adjustment_get_page_size(adj);
+
+    GtkTextBuffer *buf = GTK_TEXT_BUFFER(tab->buffer);
+    int buf_lines = gtk_text_buffer_get_line_count(buf);
+    if (buf_lines <= 0) return;
+
+    /* center of viewport in buffer lines */
+    double center_frac = (value + page / 2.0) /
+        (gtk_adjustment_get_upper(adj) - gtk_adjustment_get_lower(adj) + 1);
+    int buf_center = (int)(center_frac * buf_lines);
+    if (buf_center < 0) buf_center = 0;
+
+    /* map buffer center to mmap line */
+    guint mmap_center = tab->mmap_visible_start + (guint)buf_center;
+    if (mmap_center >= tab->mmap_line_count)
+        mmap_center = tab->mmap_line_count - 1;
+
+    /* check if we're near the edge of the loaded window */
+    guint margin = MMAP_WINDOW_LINES / 4;
+    if (mmap_center < tab->mmap_visible_start + margin ||
+        mmap_center > tab->mmap_visible_end - margin) {
+        mmap_load_visible_window(tab, mmap_center);
+    }
+}
+
+/* Clean up mmap resources for a tab */
+static void mmap_cleanup(TabInfo *tab)
+{
+    if (tab->mmap_data) {
+        munmap(tab->mmap_data, tab->mmap_size);
+        tab->mmap_data = NULL;
+    }
+    g_free(tab->mmap_line_offsets);
+    tab->mmap_line_offsets = NULL;
+    tab->mmap_line_count = 0;
+    if (tab->mmap_adj_handler && tab->scrolled) {
+        GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
+            GTK_SCROLLED_WINDOW(tab->scrolled));
+        if (adj)
+            g_signal_handler_disconnect(adj, tab->mmap_adj_handler);
+        tab->mmap_adj_handler = 0;
+    }
+}
+
+void open_huge_file_in_tab(EdApp *app, const char *filepath)
+{
+    /* check if already open */
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        if (t->filepath && strcmp(t->filepath, filepath) == 0) {
+            int page = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), t->page_widget);
+            if (page >= 0)
+                gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), page);
+            return;
+        }
+    }
+
+    /* mmap the file */
+    int fd = open(filepath, O_RDONLY);
+    if (fd < 0) {
+        g_warning("Cannot open huge file: %s", filepath);
+        return;
+    }
+
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        close(fd);
+        return;
+    }
+
+    char *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (data == MAP_FAILED) {
+        g_warning("mmap failed for %s", filepath);
+        return;
+    }
+
+    /* advise sequential access for index build */
+    madvise(data, st.st_size, MADV_SEQUENTIAL);
+
+    /* create tab */
+    int idx = add_new_tab(app, filepath);
+    TabInfo *tab = get_tab(app, idx);
+
+    /* configure for read-only viewing */
+    tab->mmap_data = data;
+    tab->mmap_size = st.st_size;
+
+    /* build line index (may take a moment for very large files) */
+    mmap_build_line_index(tab);
+
+    /* switch to random access after index is built */
+    madvise(data, st.st_size, MADV_RANDOM);
+
+    /* make read-only: no editing, no undo, no highlighting */
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(tab->view), FALSE);
+    gtk_source_buffer_set_highlight_syntax(tab->buffer, FALSE);
+    gtk_source_buffer_set_language(tab->buffer, NULL);
+
+    /* add info bar at the top of the overlay */
+    tab->mmap_info_bar = gtk_label_new("");
+    gtk_widget_add_css_class(tab->mmap_info_bar, "dim-label");
+    gtk_widget_set_halign(tab->mmap_info_bar, GTK_ALIGN_START);
+    gtk_widget_set_valign(tab->mmap_info_bar, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(tab->mmap_info_bar, 8);
+    gtk_widget_set_margin_top(tab->mmap_info_bar, 4);
+    gtk_overlay_add_overlay(GTK_OVERLAY(tab->page_widget), tab->mmap_info_bar);
+
+    /* load initial window */
+    mmap_load_visible_window(tab, 0);
+
+    /* connect to scroll adjustment for virtual scrolling */
+    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
+        GTK_SCROLLED_WINDOW(tab->scrolled));
+    tab->mmap_adj_handler = g_signal_connect(adj, "value-changed",
+        G_CALLBACK(on_mmap_scroll_changed), tab);
+
+    /* update tab label with file size indicator */
+    {
+        char *basename = g_path_get_basename(filepath);
+        double mb = st.st_size / (1024.0 * 1024.0);
+        char label[256];
+        snprintf(label, sizeof(label), "%s (%.0f MB)", basename, mb);
+        gtk_label_set_text(GTK_LABEL(tab->label), label);
+        g_free(basename);
+    }
 }
 
 /* ── Save ──────────────────────────────────────────────────────────── */
@@ -690,6 +1123,9 @@ void save_current_tab(EdApp *app)
 {
     TabInfo *tab = get_current_tab(app);
     if (!tab) return;
+
+    /* mmap tabs are read-only */
+    if (tab->mmap_data) return;
 
     if (!tab->filepath) {
         save_as_current_tab(app);
@@ -1202,4 +1638,203 @@ void search_replace_all(EdApp *app)
         g_warning("Replace all failed: %s", err->message);
         g_error_free(err);
     }
+}
+
+/* ── Global search (grep across files) ─────────────────────────────── */
+
+void on_global_result_clicked(GtkListBox *box G_GNUC_UNUSED,
+                               GtkListBoxRow *row, gpointer data)
+{
+    EdApp *app = data;
+    const char *filepath = g_object_get_data(G_OBJECT(row), "filepath");
+    int line = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "line"));
+
+    if (!filepath) return;
+    open_file_in_tab(app, filepath);
+
+    TabInfo *tab = get_current_tab(app);
+    if (tab && tab->buffer) {
+        GtkTextIter iter;
+        gtk_text_buffer_get_iter_at_line(GTK_TEXT_BUFFER(tab->buffer),
+                                          &iter, line - 1);
+        gtk_text_buffer_place_cursor(GTK_TEXT_BUFFER(tab->buffer), &iter);
+        gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(tab->view),
+                                      &iter, 0.2, FALSE, 0, 0);
+    }
+}
+
+typedef struct {
+    EdApp *app;
+    char *pattern;
+} GlobalSearchCtx;
+
+static void on_global_search_finish(GObject *source G_GNUC_UNUSED,
+                                     GAsyncResult *result, gpointer data)
+{
+    GlobalSearchCtx *ctx = data;
+    EdApp *app = ctx->app;
+    GError *err = NULL;
+    char *output = g_task_propagate_pointer(G_TASK(result), &err);
+
+    /* clear old results */
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(app->global_search_results)))
+        gtk_list_box_remove(GTK_LIST_BOX(app->global_search_results), child);
+
+    if (!output || !output[0]) {
+        GtkWidget *lbl = gtk_label_new("No results found.");
+        gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+        gtk_list_box_append(GTK_LIST_BOX(app->global_search_results), lbl);
+        g_free(output);
+        g_clear_error(&err);
+        g_free(ctx->pattern);
+        g_free(ctx);
+        return;
+    }
+
+    char *cwd = g_get_current_dir();
+    char **lines = g_strsplit(output, "\n", 500); /* cap at 500 results */
+    for (int i = 0; lines[i] && lines[i][0]; i++) {
+        /* format: filename:line:content */
+        char *colon1 = strchr(lines[i], ':');
+        if (!colon1) continue;
+        char *colon2 = strchr(colon1 + 1, ':');
+        if (!colon2) continue;
+
+        *colon1 = '\0';
+        *colon2 = '\0';
+        const char *file = lines[i];
+        int line = atoi(colon1 + 1);
+        const char *content = colon2 + 1;
+
+        /* skip leading whitespace in content */
+        while (*content == ' ' || *content == '\t') content++;
+
+        char *display = g_strdup_printf("<b>%s</b>:%d  %s", file, line, content);
+        GtkWidget *lbl = gtk_label_new(NULL);
+        gtk_label_set_markup(GTK_LABEL(lbl), display);
+        gtk_label_set_ellipsize(GTK_LABEL(lbl), PANGO_ELLIPSIZE_END);
+        gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+        g_free(display);
+
+        char *abspath = g_build_filename(cwd, file, NULL);
+        GtkWidget *row_w = gtk_widget_get_parent(lbl);
+        /* append first, then get the row */
+        gtk_list_box_append(GTK_LIST_BOX(app->global_search_results), lbl);
+        row_w = gtk_widget_get_parent(lbl);
+        g_object_set_data_full(G_OBJECT(row_w), "filepath", abspath, g_free);
+        g_object_set_data(G_OBJECT(row_w), "line", GINT_TO_POINTER(line));
+    }
+    g_strfreev(lines);
+    g_free(output);
+    g_free(cwd);
+    g_free(ctx->pattern);
+    g_free(ctx);
+}
+
+static void global_search_thread(GTask *task, gpointer source G_GNUC_UNUSED,
+                                   gpointer task_data, GCancellable *cancel G_GNUC_UNUSED)
+{
+    GlobalSearchCtx *ctx = task_data;
+    char *cwd = g_get_current_dir();
+    char *argv[] = { "grep", "-rn", "--include=*", "-I",
+                     "--max-count=5", ctx->pattern, ".", NULL };
+    char *out = NULL;
+    gboolean ok = g_spawn_sync(cwd, argv, NULL,
+                                G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+                                NULL, NULL, &out, NULL, NULL, NULL);
+    g_free(cwd);
+    if (ok && out)
+        g_task_return_pointer(task, out, g_free);
+    else {
+        g_free(out);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "grep failed");
+    }
+}
+
+void on_global_search_activate(GtkEntry *entry G_GNUC_UNUSED,
+                                gpointer data)
+{
+    EdApp *app = data;
+    const char *text = gtk_editable_get_text(
+        GTK_EDITABLE(app->global_search_entry));
+    if (!text || !text[0]) return;
+
+    GlobalSearchCtx *ctx = g_new0(GlobalSearchCtx, 1);
+    ctx->app = app;
+    ctx->pattern = g_strdup(text);
+
+    GTask *task = g_task_new(NULL, NULL, on_global_search_finish, ctx);
+    g_task_set_task_data(task, ctx, NULL);
+    g_task_run_in_thread(task, global_search_thread);
+    g_object_unref(task);
+}
+
+/* ── Split view ────────────────────────────────────────────────────── */
+
+void close_split_view(EdApp *app)
+{
+    if (!app->split_paned) return;
+
+    /* remove split paned, restore notebook as direct child */
+    GtkWidget *nb_overlay = gtk_widget_get_first_child(app->editor_overlay);
+
+    /* nb_overlay is the first child of editor_overlay (a box) */
+    /* split_paned replaced nb_overlay's child (the notebook) */
+    /* restore: remove paned, put notebook back */
+
+    gtk_paned_set_start_child(GTK_PANED(app->split_paned), NULL);
+    gtk_paned_set_end_child(GTK_PANED(app->split_paned), NULL);
+
+    /* nb_overlay had split_paned as child; restore notebook */
+    gtk_overlay_set_child(GTK_OVERLAY(nb_overlay), app->notebook);
+
+    app->split_paned = NULL;
+    app->split_view = NULL;
+    app->split_scrolled = NULL;
+}
+
+void toggle_split_view(EdApp *app, GtkOrientation orientation)
+{
+    if (app->split_paned) {
+        close_split_view(app);
+        return;
+    }
+
+    TabInfo *tab = get_current_tab(app);
+    if (!tab || !tab->buffer) return;
+
+    /* create a second view on the same buffer */
+    app->split_view = GTK_SOURCE_VIEW(gtk_source_view_new_with_buffer(tab->buffer));
+    gtk_source_view_set_show_line_numbers(app->split_view,
+        app->show_line_numbers);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(app->split_view), TRUE);
+
+    app->split_scrolled = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(app->split_scrolled),
+                                   GTK_WIDGET(app->split_view));
+
+    /* create paned */
+    app->split_paned = gtk_paned_new(orientation);
+
+    /* steal notebook from nb_overlay */
+    GtkWidget *nb_overlay = gtk_widget_get_first_child(app->editor_overlay);
+    gtk_overlay_set_child(GTK_OVERLAY(nb_overlay), NULL);
+
+    gtk_paned_set_start_child(GTK_PANED(app->split_paned), app->notebook);
+    gtk_paned_set_end_child(GTK_PANED(app->split_paned), app->split_scrolled);
+    gtk_paned_set_resize_start_child(GTK_PANED(app->split_paned), TRUE);
+    gtk_paned_set_resize_end_child(GTK_PANED(app->split_paned), TRUE);
+
+    gtk_overlay_set_child(GTK_OVERLAY(nb_overlay), app->split_paned);
+
+    /* apply editor font to split view */
+    apply_editor_settings(app);
+}
+
+void show_global_search(EdApp *app)
+{
+    gtk_revealer_set_reveal_child(
+        GTK_REVEALER(app->global_search_revealer), TRUE);
+    gtk_widget_grab_focus(app->global_search_entry);
 }

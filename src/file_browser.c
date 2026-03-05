@@ -51,8 +51,8 @@ int cmp_file_items(gconstpointer a, gconstpointer b,
                               ib->name ? ib->name : "");
 }
 
-void populate_file_store(EdApp *app G_GNUC_UNUSED, const char *dirpath,
-                         GListStore *store)
+/* Synchronous populate — used only from worker thread or lazy expand */
+static void populate_file_store_sync(const char *dirpath, GListStore *store)
 {
     GDir *dir = g_dir_open(dirpath, 0, NULL);
     if (!dir) return;
@@ -74,6 +74,61 @@ void populate_file_store(EdApp *app G_GNUC_UNUSED, const char *dirpath,
     g_dir_close(dir);
 
     g_list_store_sort(store, cmp_file_items, NULL);
+}
+
+/* ── Async local directory scan (avoids blocking main thread) ──────── */
+
+typedef struct {
+    char *dirpath;
+    GListStore *target_store; /* store to populate on main thread */
+} AsyncLocalDirCtx;
+
+static void async_dir_scan_thread(GTask *task, gpointer source G_GNUC_UNUSED,
+                                   gpointer task_data, GCancellable *cancel G_GNUC_UNUSED)
+{
+    AsyncLocalDirCtx *ctx = task_data;
+
+    /* build items in a temporary store (GObjects are thread-safe for creation) */
+    GListStore *tmp = g_list_store_new(ED_TYPE_FILE_ITEM);
+    populate_file_store_sync(ctx->dirpath, tmp);
+    g_task_return_pointer(task, tmp, g_object_unref);
+}
+
+static void on_async_dir_scan_finish(GObject *source G_GNUC_UNUSED,
+                                      GAsyncResult *result, gpointer data)
+{
+    AsyncLocalDirCtx *ctx = data;
+    GError *err = NULL;
+    GListStore *tmp = g_task_propagate_pointer(G_TASK(result), &err);
+
+    if (tmp) {
+        /* transfer items to target store on main thread */
+        guint n = g_list_model_get_n_items(G_LIST_MODEL(tmp));
+        for (guint i = 0; i < n; i++) {
+            EdFileItem *item = g_list_model_get_item(G_LIST_MODEL(tmp), i);
+            g_list_store_append(ctx->target_store, item);
+            g_object_unref(item);
+        }
+        g_object_unref(tmp);
+    } else {
+        g_clear_error(&err);
+    }
+
+    g_free(ctx->dirpath);
+    g_free(ctx);
+}
+
+void populate_file_store(EdApp *app G_GNUC_UNUSED, const char *dirpath,
+                         GListStore *store)
+{
+    AsyncLocalDirCtx *ctx = g_new0(AsyncLocalDirCtx, 1);
+    ctx->dirpath = g_strdup(dirpath);
+    ctx->target_store = store;
+
+    GTask *task = g_task_new(NULL, NULL, on_async_dir_scan_finish, ctx);
+    g_task_set_task_data(task, ctx, NULL); /* ctx freed in callback */
+    g_task_run_in_thread(task, async_dir_scan_thread);
+    g_object_unref(task);
 }
 
 void populate_file_store_remote(EdApp *app, const char *dirpath,
@@ -405,6 +460,22 @@ static void on_factory_bind(GtkSignalListItemFactory *factory G_GNUC_UNUSED,
 
     gtk_label_set_text(GTK_LABEL(label), item->name);
 
+    /* git status colouring */
+    gtk_widget_remove_css_class(label, "git-modified");
+    gtk_widget_remove_css_class(label, "git-untracked");
+    gtk_widget_remove_css_class(label, "git-added");
+    gtk_widget_remove_css_class(label, "git-deleted");
+    if (app->git_statuses && item->path) {
+        gpointer val = g_hash_table_lookup(app->git_statuses, item->path);
+        if (val) {
+            char st = (char)GPOINTER_TO_INT(val);
+            if (st == 'M')      gtk_widget_add_css_class(label, "git-modified");
+            else if (st == '?') gtk_widget_add_css_class(label, "git-untracked");
+            else if (st == 'A') gtk_widget_add_css_class(label, "git-added");
+            else if (st == 'D') gtk_widget_add_css_class(label, "git-deleted");
+        }
+    }
+
     /* drag source — any item can be dragged */
     if (item->path && item->path[0]) {
         GtkDragSource *drag = gtk_drag_source_new();
@@ -551,6 +622,7 @@ static gboolean on_debounce_refresh(gpointer data)
     char *cwd = g_get_current_dir();
     populate_file_store(app, cwd, app->file_store);
     g_free(cwd);
+    refresh_git_status(app);
 
     return G_SOURCE_REMOVE;
 }
@@ -572,7 +644,7 @@ static gboolean on_inotify_event(int fd, GIOCondition cond G_GNUC_UNUSED,
     /* debounce: reset timer on each batch */
     if (app->dir_debounce_id)
         g_source_remove(app->dir_debounce_id);
-    app->dir_debounce_id = g_timeout_add(300, on_debounce_refresh, app);
+    app->dir_debounce_id = g_timeout_add(app->debounce_ms, on_debounce_refresh, app);
 
     return G_SOURCE_CONTINUE;
 }
@@ -1357,6 +1429,115 @@ void build_file_browser(EdApp *app)
     g_free(cwd);
 
     start_dir_monitor(app);
+    refresh_git_status(app);
+}
+
+/* ── Git status integration ────────────────────────────────────────── */
+
+static void on_git_status_finish(GObject *source G_GNUC_UNUSED,
+                                  GAsyncResult *result, gpointer data)
+{
+    EdApp *app = data;
+    GError *err = NULL;
+    char *output = g_task_propagate_pointer(G_TASK(result), &err);
+    if (!output) {
+        g_clear_error(&err);
+        return;
+    }
+
+    g_hash_table_remove_all(app->git_statuses);
+
+    char **lines = g_strsplit(output, "\n", -1);
+    for (int i = 0; lines[i] && lines[i][0]; i++) {
+        const char *line = lines[i];
+        if (strlen(line) < 4) continue;
+
+        char st = line[1] != ' ' ? line[1] : line[0]; /* prefer working tree status */
+        const char *relpath = line + 3;
+
+        /* build absolute path */
+        char *abspath = g_build_filename(app->git_root, relpath, NULL);
+        /* remove trailing '/' for directories */
+        gsize len = strlen(abspath);
+        if (len > 0 && abspath[len - 1] == '/')
+            abspath[len - 1] = '\0';
+
+        g_hash_table_insert(app->git_statuses, abspath,
+                             GINT_TO_POINTER((int)st));
+    }
+    g_strfreev(lines);
+    g_free(output);
+
+    /* re-render file tree to pick up git colours */
+    GListModel *model = gtk_tree_list_model_get_model(app->tree_model);
+    g_list_model_items_changed(model, 0, g_list_model_get_n_items(model),
+                                g_list_model_get_n_items(model));
+}
+
+static void git_status_thread(GTask *task, gpointer source G_GNUC_UNUSED,
+                               gpointer task_data, GCancellable *cancel G_GNUC_UNUSED)
+{
+    char *cwd = task_data;
+    char *argv[] = { "git", "-C", cwd, "status", "--porcelain", NULL };
+    char *out = NULL;
+    gboolean ok = g_spawn_sync(NULL, argv, NULL,
+                                G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+                                NULL, NULL, &out, NULL, NULL, NULL);
+    if (ok && out)
+        g_task_return_pointer(task, out, g_free);
+    else {
+        g_free(out);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "git failed");
+    }
+}
+
+static void on_git_root_finish(GObject *source G_GNUC_UNUSED,
+                                GAsyncResult *result, gpointer data)
+{
+    EdApp *app = data;
+    GError *err = NULL;
+    char *root = g_task_propagate_pointer(G_TASK(result), &err);
+    if (!root) {
+        g_clear_error(&err);
+        return;
+    }
+
+    g_free(app->git_root);
+    app->git_root = g_strstrip(root);
+
+    /* now run git status in background */
+    GTask *task = g_task_new(NULL, NULL, on_git_status_finish, app);
+    g_task_set_task_data(task, g_strdup(app->git_root), g_free);
+    g_task_run_in_thread(task, git_status_thread);
+    g_object_unref(task);
+}
+
+static void git_root_thread(GTask *task, gpointer source G_GNUC_UNUSED,
+                              gpointer task_data, GCancellable *cancel G_GNUC_UNUSED)
+{
+    char *cwd = task_data;
+    char *argv[] = { "git", "-C", cwd, "rev-parse", "--show-toplevel", NULL };
+    char *out = NULL;
+    gboolean ok = g_spawn_sync(NULL, argv, NULL,
+                                G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+                                NULL, NULL, &out, NULL, NULL, NULL);
+    if (ok && out && out[0])
+        g_task_return_pointer(task, out, g_free);
+    else {
+        g_free(out);
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "not a repo");
+    }
+}
+
+void refresh_git_status(EdApp *app)
+{
+    if (app->ssh_connected) return; /* git status only for local repos */
+
+    char *cwd = g_get_current_dir();
+    GTask *task = g_task_new(NULL, NULL, on_git_root_finish, app);
+    g_task_set_task_data(task, cwd, g_free);
+    g_task_run_in_thread(task, git_root_thread);
+    g_object_unref(task);
 }
 
 void apply_browser_font(EdApp *app)

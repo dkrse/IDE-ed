@@ -116,6 +116,28 @@ char *ssh_run_async_finish(GAsyncResult *result, GError **error)
     return g_task_propagate_pointer(G_TASK(result), error);
 }
 
+/* Spawn SSH command returning a GSubprocess with stdout pipe for chunked reading.
+   Caller owns the returned GSubprocess (unref when done). Returns NULL on error. */
+GSubprocess *ssh_spawn_for_stdout(EdApp *app, const char *remote_cmd)
+{
+    char **argv = ssh_build_argv(app, remote_cmd);
+    GError *err = NULL;
+
+    GSubprocessLauncher *launcher = g_subprocess_launcher_new(
+        G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+    GSubprocess *proc = g_subprocess_launcher_spawnv(launcher,
+        (const char * const *)argv, &err);
+    g_object_unref(launcher);
+    g_strfreev(argv);
+
+    if (!proc) {
+        g_warning("ssh_spawn_for_stdout: %s", err->message);
+        g_error_free(err);
+        return NULL;
+    }
+    return proc;
+}
+
 void ssh_stop_master(EdApp *app)
 {
     if (!app->ssh_ctl_path) return;
@@ -219,15 +241,27 @@ static void ssh_establish_master(EdApp *app, const char *password)
     g_free(userhost);
 }
 
-/* Once master is ready, connect terminal and clean up */
-#define SSH_POLL_INTERVAL_MS   300
-#define SSH_POLL_TIMEOUT_MS  30000
-#define SSH_POLL_MAX_ATTEMPTS (SSH_POLL_TIMEOUT_MS / SSH_POLL_INTERVAL_MS)
+/* Once master is ready, connect terminal and clean up.
+   Uses exponential backoff: 100ms → 200ms → 400ms → ... → 2000ms (cap).
+   Total timeout ~30 seconds. */
+#define SSH_POLL_INITIAL_MS    100
+#define SSH_POLL_MAX_INTERVAL  2000
+#define SSH_POLL_TIMEOUT_MS   30000
 
 typedef struct {
     EdApp *app;
-    int attempts;
+    guint elapsed_ms;
+    guint current_interval;
 } SshPollCtx;
+
+static gboolean poll_ssh_master_then_connect(gpointer data);
+
+static void schedule_next_poll(SshPollCtx *ctx)
+{
+    g_timeout_add(ctx->current_interval, poll_ssh_master_then_connect, ctx);
+    /* exponential backoff with cap */
+    ctx->current_interval = MIN(ctx->current_interval * 2, SSH_POLL_MAX_INTERVAL);
+}
 
 static gboolean poll_ssh_master_then_connect(gpointer data)
 {
@@ -249,17 +283,17 @@ static gboolean poll_ssh_master_then_connect(gpointer data)
         return G_SOURCE_REMOVE;
     }
 
-    ctx->attempts++;
+    ctx->elapsed_ms += ctx->current_interval;
 
     /* progress feedback in file browser header */
     {
-        int dots = (ctx->attempts % 3) + 1;
+        int dots = ((ctx->elapsed_ms / 500) % 3) + 1;
         char label[64];
         snprintf(label, sizeof(label), "Connecting%.*s", dots, "...");
         gtk_label_set_text(GTK_LABEL(app->file_header_label), label);
     }
 
-    if (ctx->attempts >= SSH_POLL_MAX_ATTEMPTS) {
+    if (ctx->elapsed_ms >= SSH_POLL_TIMEOUT_MS) {
         g_warning("SSH connection timed out after %d seconds",
                   SSH_POLL_TIMEOUT_MS / 1000);
         cleanup_askpass(app);
@@ -273,7 +307,9 @@ static gboolean poll_ssh_master_then_connect(gpointer data)
         return G_SOURCE_REMOVE;
     }
 
-    return G_SOURCE_CONTINUE;
+    /* schedule next poll (don't use G_SOURCE_CONTINUE — interval changes) */
+    schedule_next_poll(ctx);
+    return G_SOURCE_REMOVE;
 }
 
 /* ── SSH Dialog (plain GtkWindow) ──────────────────────────────────── */
@@ -322,7 +358,8 @@ static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
         /* poll for socket, then connect terminal + file browser */
         SshPollCtx *poll_ctx = g_new0(SshPollCtx, 1);
         poll_ctx->app = sd->app;
-        g_timeout_add(SSH_POLL_INTERVAL_MS, poll_ssh_master_then_connect, poll_ctx);
+        poll_ctx->current_interval = SSH_POLL_INITIAL_MS;
+        schedule_next_poll(poll_ctx);
     }
     gtk_window_destroy(GTK_WINDOW(sd->dialog));
     g_free(sd);

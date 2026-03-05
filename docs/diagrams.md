@@ -10,10 +10,10 @@ graph TB
 
         subgraph Panels["Three-Panel Layout"]
             direction LR
-            FB["File Browser<br/>• Tree view<br/>• CRUD context menu<br/>• Drag & drop<br/>• inotify refresh"]
+            FB["File Browser<br/>• Tree view<br/>• CRUD context menu<br/>• Drag & drop<br/>• inotify refresh<br/>• Git status colors"]
             subgraph Right["Editor + Terminal"]
                 direction TB
-                Editor["Tabbed Editor<br/>• GtkSourceView<br/>• Find & Replace<br/>• Undo / Redo<br/>• Go to Line<br/>• Match highlights<br/>• Save / Save As"]
+                Editor["Tabbed Editor<br/>• GtkSourceView<br/>• Find & Replace<br/>• Global Search<br/>• Word completion<br/>• Undo / Redo<br/>• Go to Line<br/>• Match highlights<br/>• Save / Save As<br/>• Split view<br/>• Mmap huge files"]
                 Term["Tabbed Terminals<br/>• VTE shells<br/>• Local / SSH"]
             end
         end
@@ -22,9 +22,14 @@ graph TB
     end
 
     SSH["SSH ControlMaster<br/>Remote files & terminal"]
+    Session["Session Restore<br/>~/.config/ed/session.ini"]
+    Theme["Dark / Light Theme"]
+
     SSH -.-> FB
     SSH -.-> Editor
     SSH -.-> Term
+    Session -.-> Editor
+    Theme -.-> Panels
 ```
 
 ## Data Flow: File Open → Edit → Save
@@ -38,10 +43,15 @@ sequenceDiagram
 
     U->>FB: Click file
     FB->>ED: open_file_in_tab(path)
-    ED->>ED: add_new_tab() + "Loading…"
-    ED->>FS: g_file_load_contents_async()<br/>or ssh_run_async("cat path")
-    FS-->>ED: file contents
-    ED->>ED: Set buffer, detect language,<br/>clear modified flag
+    ED->>ED: stat() → size check
+    alt > 50 MB
+        ED->>ED: open_huge_file_in_tab()<br/>(mmap virtual viewer)
+    else Normal
+        ED->>ED: add_new_tab() + "Loading…"
+        ED->>FS: Streamed read (64KB chunks)<br/>local or SSH
+        FS-->>ED: file chunks
+        ED->>ED: Set buffer, detect language,<br/>clear modified flag
+    end
 
     U->>ED: Edit text
     ED->>ED: on_buffer_changed()<br/>modified = TRUE, update tab label "●"
@@ -76,6 +86,9 @@ stateDiagram-v2
 
     Loaded --> Closed: close (not modified)
     Closed --> [*]
+
+    note right of Created: Word completion<br/>registered here
+    note right of Closed: Word completion<br/>unregistered, mmap cleanup
 ```
 
 ## File Browser Tree Model
@@ -100,13 +113,24 @@ graph TD
     RootStore -->|contains| Item
     ChildStore -->|contains| Item
 
-    subgraph "Per-Row Controllers"
+    subgraph "Per-Row in factory_bind"
         DragSource["GtkDragSource<br/>(all items)"]
         DropTarget["GtkDropTarget<br/>(folders only)"]
+        GitColor["Git status CSS class<br/>(M/A/?/D colors)"]
     end
 
     ListView -->|factory bind| DragSource
     ListView -->|factory bind| DropTarget
+    ListView -->|factory bind| GitColor
+
+    subgraph "Git Status (async)"
+        GitRoot["git rev-parse --show-toplevel"]
+        GitStatus["git status --porcelain"]
+        GitHash["GHashTable<br/>path → status char"]
+    end
+
+    GitRoot --> GitStatus --> GitHash
+    GitHash -->|lookup in bind| GitColor
 ```
 
 ## Search Architecture
@@ -142,6 +166,20 @@ graph TD
     ReplaceButtons -->|replace/replace_all| CTX
 ```
 
+## Global Search
+
+```mermaid
+graph TD
+    Entry["Global search entry<br/>(Ctrl+Shift+F)"]
+    GTask["GTask background thread<br/>grep -rn pattern ."]
+    Results["GtkListBox results<br/>(file:line clickable rows)"]
+    Open["open_file_in_tab() + scroll to line"]
+
+    Entry -->|Enter| GTask
+    GTask -->|on_global_search_finish| Results
+    Results -->|row-activated| Open
+```
+
 ## SSH Connection Flow
 
 ```mermaid
@@ -150,7 +188,7 @@ graph TD
     Askpass["create_askpass_script()<br/>g_mkstemp + fchmod"]
     SocketDir["g_mkdtemp(/tmp/ed-ssh-XXXXXX)<br/>socket = dir/ctl"]
     Master["ssh -M -N -o ControlMaster=yes<br/>(background, via g_spawn_async)"]
-    Poll["poll_ssh_master_then_connect()<br/>check socket every 300ms"]
+    Poll["poll_ssh_master_then_connect()<br/>exponential backoff: 100ms → 2s cap"]
     Feedback["Header: 'Connecting...'<br/>(animated dots)"]
     Timeout{"> 30s?"}
     Connected["Connected"]
@@ -171,6 +209,34 @@ graph TD
     Multiplex --> Terminal["SSH terminal session"]
 ```
 
+## File Loading Pipeline
+
+```mermaid
+graph TD
+    Open["open_file_in_tab()"]
+    StatSize{"stat() file size"}
+
+    StatSize -->|"> 50 MB"| Mmap["open_huge_file_in_tab()<br/>mmap + line index<br/>500-line viewport window"]
+    StatSize -->|"10–50 MB"| StreamLarge["Streamed load (64KB chunks)<br/>+ deferred highlighting"]
+    StatSize -->|"< 10 MB"| StreamNormal["Streamed load (64KB chunks)<br/>+ full highlighting"]
+
+    subgraph "SSH Files"
+        RemoteStat["async stat -c %s"]
+        RemoteStat -->|"> 50 MB"| Reject["Reject (too large)"]
+        RemoteStat -->|"≤ 50 MB"| RemoteStream["ssh_spawn_for_stdout<br/>chunked 64KB reading"]
+    end
+
+    subgraph "Mmap Virtual Viewer"
+        MmapFile["mmap() whole file"]
+        LineIndex["Build line offset index"]
+        Viewport["Load 500-line window<br/>around scroll position"]
+        Scroll["vadjustment changed<br/>→ reload visible window"]
+    end
+
+    Mmap --> MmapFile --> LineIndex --> Viewport
+    Viewport --> Scroll --> Viewport
+```
+
 ## File Change Detection
 
 ```mermaid
@@ -187,9 +253,9 @@ graph TD
         Event -->|"modified"| Skip["Skip (unsaved changes)"]
     end
 
-    subgraph "SSH Files — Batched Polling"
+    subgraph "SSH Files — Exponential Backoff Polling"
         Connect["SSH Connected"]
-        Timer["g_timeout_add(2000)<br/>on_ssh_poll_tick()"]
+        Timer["Exponential backoff<br/>(100ms → 200 → 400 → ... → 2000ms cap)"]
         Collect["Collect all open tabs<br/>with filepaths"]
         Batch["Single SSH call:<br/>stat -c %Y file1; stat -c %Y file2; ..."]
         Parse["on_ssh_batch_stat_finish()<br/>parse mtime per line"]
@@ -200,6 +266,27 @@ graph TD
         Check -->|Yes| SReload
         Check -->|No| Timer
     end
+```
+
+## Session Restore
+
+```mermaid
+graph LR
+    Close["Window Close<br/>(any path)"] -->|save_session| Session["~/.config/ed/session.ini"]
+    Session --> Data["[session]<br/>count=N<br/>tab0=filepath<br/>tab0-line=L<br/>tab0-col=C<br/>active=idx"]
+    Startup["activate()"] -->|restore_session| Session
+    Session --> Actions["Reopen tabs<br/>Restore cursor positions<br/>Set active tab"]
+```
+
+## Split View
+
+```mermaid
+graph TD
+    Toggle["Ctrl+\\ (vertical)<br/>Ctrl+Shift+\\ (horizontal)"]
+    Check{"split_paned<br/>exists?"}
+    Toggle --> Check
+    Check -->|No| Create["Create GtkPaned<br/>Move notebook into start<br/>Create 2nd GtkSourceView<br/>on same buffer"]
+    Check -->|Yes| Destroy["Remove paned<br/>Restore notebook<br/>as direct child"]
 ```
 
 ## SSH Command Pipeline
@@ -243,11 +330,11 @@ graph LR
 graph TD
     Close["Window close-request"]
     Check{"Any modified tabs?"}
-    Check -->|No| Allow["Allow close"]
+    Check -->|No| Save["save_session()"] --> Allow["Allow close"]
     Check -->|Yes| Dialog["GtkAlertDialog"]
     Dialog -->|Save All| SaveLoop["For each modified tab:<br/>save_current_tab()"]
-    SaveLoop --> Destroy["gtk_window_destroy()"]
-    Dialog -->|Discard All| Destroy
+    SaveLoop --> SaveSession["save_session()"] --> Destroy["gtk_window_destroy()"]
+    Dialog -->|Discard All| SaveSession2["save_session()"] --> Destroy2["gtk_window_destroy()"]
     Dialog -->|Cancel| Block["Return TRUE<br/>(block close)"]
 ```
 
@@ -256,7 +343,21 @@ graph TD
 ```mermaid
 graph LR
     Startup["main()"] -->|load_settings| INI["~/.config/ed/settings.ini<br/>(GKeyFile)"]
-    INI --> Defaults["Override defaults:<br/>fonts, sizes, scheme,<br/>line numbers, line height"]
+    INI --> Defaults["Override defaults:<br/>fonts, sizes, scheme,<br/>line numbers, line height,<br/>dark mode, debounce"]
 
     Settings["Settings Dialog<br/>Apply"] -->|save_settings| INI
+```
+
+## Theme System
+
+```mermaid
+graph TD
+    CSS["load_css(dark)"]
+    CSS --> Structural["CSS_STRUCTURAL<br/>(shared layout rules)"]
+    CSS --> Colors{"dark_mode?"}
+    Colors -->|Yes| Dark["CSS_DARK<br/>(One Dark colors)"]
+    Colors -->|No| Light["CSS_LIGHT<br/>(Light theme colors)"]
+
+    Settings["Settings → Dark mode toggle"] -->|"load_css + apply_style_scheme"| CSS
+    Startup["activate()"] -->|"load_css(app->dark_mode)"| CSS
 ```

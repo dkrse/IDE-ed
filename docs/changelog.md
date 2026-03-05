@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.0 — 2026-03-05
+
+### Added
+- **Session restore** — open tabs, cursor positions, and active tab saved to `~/.config/ed/session.ini` on window close; restored on next startup; skips missing local files and mmap tabs
+- **Git integration** — file browser shows git status colors: orange (modified), green (untracked/added), red (deleted); async `git status --porcelain` on startup and inotify refresh
+- **Global search (Ctrl+Shift+F)** — grep across all project files; results panel at bottom of editor with clickable file:line entries; capped at 500 results; Escape to close
+- **Word completion** — `GtkSourceCompletionWords` provider shared across all tabs; suggests words (min 3 chars) from all open buffers as you type
+- **Dark theme** — One Dark-inspired dark CSS variant; toggle via Settings → "Dark mode" checkbox; persisted in settings.ini; live-switches without restart
+- **Split view** — Ctrl+\ toggles vertical split (side-by-side), Ctrl+Shift+\ toggles horizontal split (top/bottom); both views share the same buffer; toggle again to close
+- **Streamed file loading** — local and SSH files loaded in 64 KB chunks with progress display; prevents UI freeze on large files
+- **Mmap virtual viewer** — files >50 MB opened read-only via mmap with windowed line loading (500-line viewport); virtual scrolling through gigabyte files
+- **Hash map tab lookup** — `GHashTable` for O(1) widget→TabInfo lookups (was O(n) linear scan)
+- **Configurable inotify debounce** — "File refresh delay (ms)" setting in Settings dialog (100–2000 ms)
+- **SSH file size check** — async `stat -c %s` before remote file reads; rejects >50 MB, warns >10 MB
+- **Async local directory scan** — `populate_file_store()` runs in background thread via GTask
+- **SSH exponential backoff** — connection polling uses exponential backoff (100ms→2000ms cap) instead of fixed interval
+- **Incremental syntax highlighting** — large files (>10 MB) disable highlighting before text insert, enable after for lazy processing
+
 ## 0.9.0 — 2026-03-04
 
 ### Added

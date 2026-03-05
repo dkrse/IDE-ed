@@ -319,3 +319,90 @@ P0 — Bugy/Crashe (opraviť hneď)
 - bude sa prerobit na highlighting a nacitavanie velkych suborov, ako zed, vscode? neimplementuj len napis;
 
 - keby sa napisal vlastny engine, co je lepsie GTK 4 alebo QT? aby to bolo ako zed, funkcionalita taka ako teraz cca;
+
+- teraz napis nieco podobne, ale pre normalnych obycajnych ludi, povedzme ze v technickych, prirodnych vedach ako by sa mali od zaciatku zamerat, ze vlastne najdolezitejsia je
+  matematika a hlavne najst tie najdolezitejsie oblasi matematiky, to nie je jednoduche, skor naopak. ale ludia by sa nemali ucit veci, ktore uz su zbytocne, AI ale dolezite je logicke  a kriticke myslenie a na toto je matematika najdolezitejsia podla mna. cize do docs/ .md to napis;
+
+- este to rozsir o detailnejsie veci, nieco co tvrdi ze matematika da najviac na logicke rozmyslanie, ..., osoba je menej nachylna na manipulaciu, svet sa takto vidi o trocha realnejsie;
+
+- tiez zdorazni, ze pri nespravnom vybere matematiky - nie esencialnych veci, nespravnom uceni, tak tiez to nie je dobre;
+
+oprav tier na vrstvu alebo nieco vhodne pre slovensky jazyk;
+
+-- ver. 0.8
+
+- analyzuj mi podrobne aplikaciu, a navrhni mozne dalsie riesenia, zmeny, s cielom optimalizovat a zvysit rychlost reakcie aplikacie pri praci so subrobmi, pripadne moznosti na vacsie nacitavanie suborov, a efektivnejsiu pracu s nimi, dalej aj ake dalsie dolezite klucove prvky by sa mohli pridat;
+
+-
+`
+1. Chýbajúca kontrola veľkosti SSH súborov (KRITICKÉ)
+
+  Lokálne súbory majú limit 50 MB a warning pri 10 MB, ale SSH súbory nemajú žiadnu kontrolu veľkosti. Otvorenie 500 MB remote súboru zablokuje UI.
+
+  Riešenie: Pred cat spustiť stat -c %s path asynchrónne a aplikovať rovnaké limity ako lokálne.
+
+  2. Blokovanie hlavného vlákna pri skenovaní adresárov
+
+  populate_file_store() používa synchrónne g_dir_open() + g_dir_read_name(). Na NFS/SMB/sshfs mount-och to zamrzne UI.
+
+  Riešenie: Presunúť skenovanie do GTask s g_task_run_in_thread() — vrátiť hotový GListStore cez callback na main thread.
+
+  3. Streamované načítavanie veľkých súborov
+
+  Aktuálne sa celý súbor načíta do pamäte naraz. Pri 30–50 MB súboroch to trvá.
+
+  Riešenie:
+  - GInputStream s chunk-ovým čítaním (napr. 64 KB bloky) + progressívne vkladanie do GtkTextBuffer
+  - Pre SSH: GSubprocess s get_stdout_pipe() a čítaním po blokoch
+  - Voliteľne: lazy rendering — načítať len viditeľnú časť (komplexné, ale možné cez custom GtkTextBuffer backend)
+
+  4. Exponenciálny backoff pre SSH connection polling
+
+  Aktuálne fixne 300 ms × 100 = 30 s. Zbytočne veľa kontrol na začiatku.
+
+  Riešenie: Začať na 100 ms, exponenciálne zvyšovať na max 2 s. Rovnaký timeout, menej CPU.
+
+`
+
+5. Hash mapa pre tab lookup
+
+  get_current_tab() lineárne prechádza všetky taby. Pri 5–10 taboch je to jedno, ale pri 50+ sa to prejaví.
+
+  Riešenie: GHashTable s kľúčom page_widget → TabInfo*. O(1) lookup.
+
+  6. Konfigurovateľný inotify debounce
+
+  Fixných 500 ms je príliš pomalé pre build výstupy, príliš rýchle pre niektoré use cases.
+
+  Riešenie: Nastaviteľný interval v Settings (100–2000 ms).
+
+  ---
+  B. Väčšie súbory — rozšírenie limitov
+
+  7. Virtuálny/stránkovaný textový buffer
+
+  Pre súbory >50 MB (logy, CSV, JSON dumps):
+
+  - Read-only režim s memory-mapped I/O (mmap) a virtuálnym scrollovaním
+  - Renderovať len viditeľné riadky (~50–100 na obrazovke)
+  - Bez syntax highlighting, bez undo histórie
+  - Umožní otvoriť aj 500 MB+ súbory
+
+  8. Inkrementálny syntax highlighting
+
+  Aktuálne sa pri >10 MB vypne highlighting celkom. Alternatíva:
+
+  - Highlightovať len viditeľnú oblasť + buffer 200 riadkov okolo
+  - Pri scrolle dynamicky re-highlightovať (GtkSourceView to čiastočne robí, ale treba optimalizovať)
+
+ 1. SSH file size check — malá zmena, veľký dopad na stabilitu
+ 2. Async local dir scan — g_task_run_in_thread(), odstráni freezing
+ 3. Session restore — uložiť/obnoviť otvorené taby, veľké UX zlepšenie
+ 4. Git integration — status ikony + gutter marks, najviditeľnejšia feature
+ 5. Global search — grep across files, essential pre väčšie projekty
+ 6. LSP — najväčšia feature, ale aj najkomplexnejšia implementácia
+ 7. Dark theme — CSS varianta, relatívne jednoduché
+ 8. Split view — produktivita pri práci s viacerými súbormi
+
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md;

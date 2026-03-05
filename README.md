@@ -1,6 +1,6 @@
 # ed
 
-A lightweight GTK4 IDE with SSH remote editing.
+A lightweight GTK4 IDE with SSH remote editing, dark/light theme, git integration, and split view.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -12,33 +12,44 @@ A lightweight GTK4 IDE with SSH remote editing.
 │ Tree     │  └────────────────────────────────────────────┘ │
 │ view     │  Tabbed Editor (GtkSourceView)                  │
 │          │  • Syntax highlighting & line numbers            │
-│ right-   │  • Match highlights & scrollbar marks            │
-│ click    ├──────────────────────────────────────────────────┤
-│ CRUD     │  Tabbed Terminals (VTE)                          │
-│ menu     │  • Local & SSH sessions                          │
+│ git      │  • Match highlights & scrollbar marks            │
+│ status   │  • Word completion from open buffers             │
+│ colors   │  • Split view (Ctrl+\)                          │
+│          ├──────────────────────────────────────────────────┤
+│ right-   │  Global Search (Ctrl+Shift+F)                   │
+│ click    │  • Grep results with clickable file:line         │
+│ CRUD     ├──────────────────────────────────────────────────┤
+│ menu     │  Tabbed Terminals (VTE)                          │
+│          │  • Local & SSH sessions                          │
 ├──────────┴──────────────────────────────────────────────────┤
-│ Status bar: [language] [line:col]                            │
+│ Status bar: [Ln X, Col Y]              [language]            │
 └─────────────────────────────────────────────────────────────┘
 ```
 
 ## Features
 
 - **Tabbed editor** — GtkSourceView with syntax highlighting, line numbers, style schemes, smart auto-indent
+- **Word completion** — auto-suggests words from all open buffers as you type
 - **Undo/Redo** — Ctrl+Z / Ctrl+Shift+Z (GTK4 native)
 - **Find & Replace** — Ctrl+F/Ctrl+H with match count, yellow highlights, scrollbar match marks, prev/next navigation
+- **Global search** — Ctrl+Shift+F to grep across all project files with clickable results
 - **Go to Line** — Ctrl+G jump to line number
+- **Split view** — Ctrl+\ for vertical split, Ctrl+Shift+\ for horizontal; same buffer in two views
 - **Tab switching** — Ctrl+Tab / Ctrl+Shift+Tab to cycle through editor tabs
 - **Save As** — Ctrl+Shift+S, auto-triggered for untitled tabs
 - **Unsaved changes guard** — Save/Discard/Cancel on tab close; Save All/Discard All/Cancel on window close
+- **Session restore** — open tabs, cursor positions, and active tab restored across restarts
 - **File browser** — tree view with lazy loading, inotify auto-refresh, single-click navigation, targeted directory refresh
-- **Auto-reload** — local files monitored via GFileMonitor; SSH files polled every 2s (batched stat for all tabs)
+- **Git status** — file browser shows modified (orange), untracked (green), added (green), deleted (red)
+- **Auto-reload** — local files monitored via GFileMonitor; SSH files polled with exponential backoff (batched stat)
 - **File browser CRUD** — right-click context menu: New File, New Folder, Rename, Delete
 - **Drag & drop** — drag files/folders within browser to move; drop from external file manager to copy (no-overwrite)
 - **Tabbed terminals** — multiple VTE terminals with add/close
 - **SSH remote editing** — browse, open, save files on remote servers; all CRUD and drag & drop work over SSH; batched mtime polling auto-reloads changed files; connection progress feedback
-- **Settings dialog** — system font chooser, line height, line numbers, style scheme; **persisted** to `~/.config/ed/settings.ini`
+- **Large file support** — streamed loading (64 KB chunks), mmap virtual viewer for files >50 MB with windowed scrolling
+- **Settings dialog** — system font chooser, line height, line numbers, style scheme, dark mode toggle, debounce interval; **persisted** to `~/.config/ed/settings.ini`
+- **Dark / Light theme** — One Dark-inspired dark theme, live toggle in Settings
 - **Status bar** — cursor position (Ln:Col) and current language
-- **Light theme** — clean white/gray UI
 - **Security** — no `system()` calls, argv-based SSH commands, all paths shell-quoted, secure temp files via `mkstemp`, SSH socket in `mkdtemp` directory
 
 ## Dependencies
@@ -64,6 +75,7 @@ make
 | Ctrl+W | Close current tab (with unsaved prompt) |
 | Ctrl+T | New empty tab |
 | Ctrl+F | Find |
+| Ctrl+Shift+F | Global search (grep across files) |
 | Ctrl+H | Find and Replace |
 | Ctrl+G | Go to Line |
 | Ctrl+Z | Undo |
@@ -74,9 +86,11 @@ make
 | Ctrl+2 | Toggle terminal |
 | Ctrl++ | Increase font size |
 | Ctrl+- | Decrease font size |
+| Ctrl+\ | Toggle vertical split view |
+| Ctrl+Shift+\ | Toggle horizontal split view |
 | Enter | Next match (in search bar) |
 | Shift+Enter | Previous match (in search bar) |
-| Escape | Close search bar |
+| Escape | Close search bar / global search |
 
 ## SSH
 

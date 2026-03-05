@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
+#include <fcntl.h>
 
 /* ── EdFileItem GObject ───────────────────────────────────────────── */
 
@@ -44,6 +46,16 @@ typedef struct {
     GtkWidget *page_widget;     /* overlay wrapping scrolled, used as notebook page */
     GFileMonitor *file_monitor; /* local file change monitor */
     gint64 remote_mtime;        /* last known mtime for SSH files (epoch seconds) */
+
+    /* mmap virtual viewer (huge files >50 MB, read-only) */
+    char *mmap_data;            /* mmap'd file contents (NULL if not mmap mode) */
+    gsize mmap_size;            /* size of mmap'd region */
+    gsize *mmap_line_offsets;   /* byte offset of each line start */
+    guint mmap_line_count;      /* total number of lines */
+    guint mmap_visible_start;   /* first visible line currently loaded */
+    guint mmap_visible_end;     /* last visible line currently loaded */
+    gulong mmap_adj_handler;    /* signal handler for vadjustment changes */
+    GtkWidget *mmap_info_bar;   /* info label showing line range */
 } TabInfo;
 
 typedef struct {
@@ -112,9 +124,32 @@ typedef struct {
     int   line_number_font_size;
     double line_height;
     char *style_scheme;
+    gboolean dark_mode;
 
     /* tabs */
     GPtrArray *tabs;
+    GHashTable *tab_map;     /* page_widget → TabInfo* for O(1) lookup */
+
+    /* file browser settings */
+    int debounce_ms;         /* inotify debounce interval (ms) */
+
+    /* git */
+    GHashTable *git_statuses; /* relative path → git status char (M/?/A/D) */
+    char *git_root;           /* root of git repo (NULL if not a repo) */
+
+    /* word completion */
+    GtkSourceCompletionWords *word_provider;
+
+    /* split view */
+    GtkWidget *split_paned;         /* GtkPaned for split view (NULL if not split) */
+    GtkSourceView *split_view;      /* secondary view (NULL if not split) */
+    GtkWidget *split_scrolled;      /* scrolled window for split view */
+
+    /* global search */
+    GtkWidget *global_search_revealer;
+    GtkWidget *global_search_entry;
+    GtkWidget *global_search_results;  /* GtkListBox */
+    GtkWidget *global_search_scrolled;
 } EdApp;
 
 /* ── ssh.c ─────────────────────────────────────────────────────────── */
@@ -124,6 +159,7 @@ char       *ssh_run(EdApp *app, const char *remote_cmd);
 void        ssh_run_async(EdApp *app, const char *remote_cmd,
                           GAsyncReadyCallback callback, gpointer user_data);
 char       *ssh_run_async_finish(GAsyncResult *result, GError **error);
+GSubprocess *ssh_spawn_for_stdout(EdApp *app, const char *remote_cmd);
 void        ssh_stop_master(EdApp *app);
 void        show_ssh_dialog(EdApp *app);
 void        spawn_ssh_session(EdApp *app);
@@ -139,11 +175,13 @@ EdIndenter *ed_indenter_new(void);
 
 TabInfo    *get_tab(EdApp *app, int index);
 TabInfo    *get_current_tab(EdApp *app);
+TabInfo    *find_tab_by_widget(EdApp *app, GtkWidget *page_w);
 void        update_tab_label(TabInfo *tab);
 void        on_buffer_changed(GtkTextBuffer *buffer, gpointer data);
 int         add_new_tab(EdApp *app, const char *filepath);
 void        close_current_tab(EdApp *app);
 void        open_file_in_tab(EdApp *app, const char *filepath);
+void        open_huge_file_in_tab(EdApp *app, const char *filepath);
 void        open_remote_file_in_tab(EdApp *app, const char *filepath);
 void        save_current_tab(EdApp *app);
 void        save_as_current_tab(EdApp *app);
@@ -160,6 +198,12 @@ void        start_ssh_file_polling(EdApp *app);
 void        stop_ssh_file_polling(EdApp *app);
 void        show_goto_line_dialog(EdApp *app);
 void        show_search_bar(EdApp *app);
+void        show_global_search(EdApp *app);
+void        toggle_split_view(EdApp *app, GtkOrientation orientation);
+void        close_split_view(EdApp *app);
+void        on_global_search_activate(GtkEntry *entry, gpointer data);
+void        on_global_result_clicked(GtkListBox *box, GtkListBoxRow *row,
+                                      gpointer data);
 void        show_replace_bar(EdApp *app);
 void        hide_search_bar(EdApp *app);
 void        search_next(EdApp *app);
@@ -175,6 +219,7 @@ void        populate_file_store(EdApp *app, const char *dirpath,
 void        populate_file_store_remote(EdApp *app, const char *dirpath,
                                        GListStore *store);
 void        refresh_file_browser(EdApp *app);
+void        refresh_git_status(EdApp *app);
 void        build_file_browser(EdApp *app);
 
 /* ── terminal.c ────────────────────────────────────────────────────── */
@@ -187,7 +232,8 @@ void        apply_terminal_font(EdApp *app);
 
 /* ── ui.c ──────────────────────────────────────────────────────────── */
 
-void        load_css(void);
+void        load_css(gboolean dark);
+void        reload_theme(EdApp *app);
 GtkWidget  *make_panel_header(const char *title, GtkWidget **out_label);
 void        build_toolbar(EdApp *app, GtkWidget *box);
 void        build_editor(EdApp *app);
