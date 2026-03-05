@@ -444,3 +444,32 @@ oprav tier na vrstvu alebo nieco vhodne pre slovensky jazyk;
 - nech si zapamata  velkosti a polohy terminalu, file browsera, okna po zatvoreni;
 
 - analyzuj aplikaciu a urob: aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md, docs/price.md;
+
+-- ver. 1.3
+
+- navrhni dalsie mozne vylepsenia na rychlost, velkosti suborov, bezpecnost;
+
+- aplikuj:
+ 1. S1 — SSH port validácia (atoi → g_ascii_strtoll + rozsah) — jednoduchý fix, kritická bezpečnosť
+ 2. S2 — Null-checky po SSH async finish — jednoduchý fix, predíde crashom
+ 3. P1 — mmap line index do GTask — zabraňuje zamrznutiu UI pri veľkých súboroch
+ 4. L1 — mmap error handling — predíde crashom pri zlyhaniach mmap
+ 5. S5 — /tmp → g_get_tmp_dir() — kompatibilita a bezpečnosť
+
+- do settings pridaj zvyzarnit riadok, zapnut/vypnut, a aj zvolenie farby;
+
+- nenacita sa to pri novom starte aplikacie, a farba sa neda vybrat, ked zmenim farbu je stale ta ista;
+
+- farba je stale ta ista;
+
+- skoro dobre, len na prazdnom riadku sa nezobrazuje;
+
+- na prazdnom riadku sa nezobrazuje riadok vo farbe, len riadok;
+
+- teraz je riadok default farebny, a zmena inej farby sa neprejavy;
+
+- odober farbu zo settings, nech je len zvyraznenie riadku;
+
+- pri starte aplikacie sa nenacita zvyraznenie riadku;
+
+- aktualizuj mi docs/architecture.md, docs/changelog.md, docs/diagrams.md, claude.md, readme.md;

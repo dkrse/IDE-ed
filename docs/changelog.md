@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.0 — 2026-03-05
+
+### Added
+- **Highlight current line** — Settings checkbox to enable/disable current line highlighting; uses native `gtk_source_view_set_highlight_current_line()` with style scheme colors; applied per-tab at creation time; persisted in `settings.ini`
+
+### Security
+- **SSH port validation** — replaced `atoi()` with `g_ascii_strtoll()` + range check (1–65535) for SSH port input
+- **Secure temp directory** — `/tmp` paths replaced with `g_get_tmp_dir()` for askpass script and SSH socket directory (respects `$TMPDIR`, works with noexec `/tmp`)
+- **Mmap error handling** — `MAP_FAILED` now shows user-visible error in tab instead of silent return; includes `errno` message
+
+### Changed
+- **Async mmap line index** — `mmap_build_line_index()` moved to GTask worker thread; UI shows "Building line index…" during indexing instead of freezing
+
 ## 1.2.0 — 2026-03-05
 
 ### Added

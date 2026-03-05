@@ -71,6 +71,11 @@ make clean    # remove build directory
 - Fast file dialogs: `GtkFileChooserDialog` (deprecated but instant) replaces portal-based `GtkFileDialog`
 - Panel visibility: show/hide file browser and terminal in Settings, persisted in `[view]` section of `settings.ini`
 - Layout persistence: window size and paned positions saved to `[layout]` in `session.ini`, restored on startup
+- Highlight current line: native `gtk_source_view_set_highlight_current_line()`, toggle in Settings, persisted
+- SSH port validation: `g_ascii_strtoll()` + range 1–65535 (no `atoi`)
+- Secure temp paths: `g_get_tmp_dir()` for askpass and SSH socket (no hardcoded `/tmp`)
+- Mmap error handling: `MAP_FAILED` → error tab with `errno` message
+- Async mmap line index: GTask worker thread, "Building line index…" feedback
 - Streamed file loading: 64 KB chunks for local and SSH files
 - Mmap virtual viewer: files >50 MB via mmap + windowed 500-line viewport
 - Incremental highlighting: deferred for files >10 MB

@@ -595,6 +595,7 @@ typedef struct {
     GtkWidget *line_height_spin;
     GtkWidget *theme_dropdown;
     GtkWidget *debounce_spin;
+    GtkWidget *highlight_line_check;
     GtkWidget *dark_mode_check;
     GtkWidget *show_browser_check;
     GtkWidget *show_terminal_check;
@@ -636,6 +637,9 @@ static void on_settings_apply(GtkButton *btn G_GNUC_UNUSED, gpointer data)
 
     app->debounce_ms = gtk_spin_button_get_value_as_int(
         GTK_SPIN_BUTTON(sd->debounce_spin));
+
+    app->highlight_current_line = gtk_check_button_get_active(
+        GTK_CHECK_BUTTON(sd->highlight_line_check));
 
     gboolean new_dark = gtk_check_button_get_active(
         GTK_CHECK_BUTTON(sd->dark_mode_check));
@@ -782,6 +786,12 @@ void show_settings_dialog(EdApp *app)
                               app->debounce_ms);
     gtk_box_append(GTK_BOX(db_box), sd->debounce_spin);
     gtk_box_append(GTK_BOX(vbox), db_box);
+
+    /* highlight current line */
+    sd->highlight_line_check = gtk_check_button_new_with_label("Highlight current line");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(sd->highlight_line_check),
+                                app->highlight_current_line);
+    gtk_box_append(GTK_BOX(vbox), sd->highlight_line_check);
 
     /* panel visibility */
     sd->show_browser_check = gtk_check_button_new_with_label("Show file browser");
@@ -1442,6 +1452,7 @@ static void save_settings(EdApp *app)
     g_key_file_set_integer(kf, "terminal", "font-size",  app->terminal_font_size);
     g_key_file_set_integer(kf, "browser", "debounce-ms", app->debounce_ms);
     g_key_file_set_boolean(kf, "editor", "dark-mode", app->dark_mode);
+    g_key_file_set_boolean(kf, "editor", "highlight-current-line", app->highlight_current_line);
     g_key_file_set_boolean(kf, "view", "show-browser",
                             gtk_widget_get_visible(app->file_panel));
     g_key_file_set_boolean(kf, "view", "show-terminal",
@@ -1487,6 +1498,8 @@ static void load_settings(EdApp *app)
     }
     if (g_key_file_has_key(kf, "editor", "dark-mode", NULL))
         app->dark_mode = g_key_file_get_boolean(kf, "editor", "dark-mode", NULL);
+    if (g_key_file_has_key(kf, "editor", "highlight-current-line", NULL))
+        app->highlight_current_line = g_key_file_get_boolean(kf, "editor", "highlight-current-line", NULL);
     if (g_key_file_has_key(kf, "view", "show-browser", NULL))
         app->show_browser = g_key_file_get_boolean(kf, "view", "show-browser", NULL);
     if (g_key_file_has_key(kf, "view", "show-terminal", NULL))
@@ -1604,6 +1617,7 @@ int main(int argc, char *argv[])
     app.show_line_numbers = TRUE;
     app.line_number_font_size = 11;
     app.line_height = 1.2;
+    app.highlight_current_line = FALSE;
     app.show_browser = TRUE;
     app.show_terminal = TRUE;
     app.style_scheme = g_strdup("classic");

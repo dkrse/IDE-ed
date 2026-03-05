@@ -343,7 +343,7 @@ graph TD
 ```mermaid
 graph LR
     Startup["main()"] -->|load_settings| INI["~/.config/ed/settings.ini<br/>(GKeyFile)"]
-    INI --> Defaults["Override defaults:<br/>fonts, sizes, scheme,<br/>line numbers, line height,<br/>dark mode, debounce"]
+    INI --> Defaults["Override defaults:<br/>fonts, sizes, scheme,<br/>line numbers, line height,<br/>highlight current line,<br/>dark mode, debounce"]
 
     Settings["Settings Dialog<br/>Apply"] -->|save_settings| INI
 ```

@@ -396,3 +396,8 @@ graph TD
 - **SSH ControlPersist** — `ControlPersist=yes` for reliable ControlMaster connections
 - **Panel visibility** — show/hide file browser and terminal via Settings, persisted in `[view]` section
 - **Layout persistence** — window size and paned positions saved/restored via `[layout]` in `session.ini`
+- **Highlight current line** — native `gtk_source_view_set_highlight_current_line()`, toggle in Settings, persisted
+- **SSH port validation** — `g_ascii_strtoll()` + range 1–65535 instead of `atoi()`
+- **Secure temp paths** — `g_get_tmp_dir()` instead of hardcoded `/tmp`
+- **Mmap error handling** — `MAP_FAILED` shows error in tab with `errno` message
+- **Async mmap line index** — GTask worker thread prevents UI freeze on huge files

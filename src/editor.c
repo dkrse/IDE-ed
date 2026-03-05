@@ -1,4 +1,5 @@
 #include "ed.h"
+#include <errno.h>
 
 #define FILE_SIZE_WARN  (10 * 1024 * 1024)   /* 10 MB — incremental highlighting */
 #define FILE_SIZE_HUGE  (50 * 1024 * 1024)   /* 50 MB — mmap virtual viewer */
@@ -60,6 +61,17 @@ void on_buffer_changed(GtkTextBuffer *buffer G_GNUC_UNUSED, gpointer data)
     if (!tab->modified) {
         tab->modified = TRUE;
         update_tab_label(tab);
+    }
+}
+
+/* ── Current-line highlight via derived style scheme ───────────────── */
+
+void update_current_line_highlight(EdApp *app)
+{
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = g_ptr_array_index(app->tabs, i);
+        gtk_source_view_set_highlight_current_line(t->view,
+            app->highlight_current_line);
     }
 }
 
@@ -198,6 +210,7 @@ int add_new_tab(EdApp *app, const char *filepath)
 
     tab->view = GTK_SOURCE_VIEW(gtk_source_view_new_with_buffer(tab->buffer));
     gtk_source_view_set_show_line_numbers(tab->view, app->show_line_numbers);
+    gtk_source_view_set_highlight_current_line(tab->view, app->highlight_current_line);
     gtk_source_view_set_insert_spaces_instead_of_tabs(tab->view, TRUE);
     gtk_source_view_set_tab_width(tab->view, 4);
     gtk_source_view_set_smart_backspace(tab->view, TRUE);
@@ -907,24 +920,34 @@ void open_remote_file_in_tab(EdApp *app, const char *filepath)
 
 /* ── Mmap virtual viewer for huge files ─────────────────────────────── */
 
+static void on_mmap_index_finish(GObject *source, GAsyncResult *result, gpointer data);
+
 /* Build line offset index from mmap'd data */
-static void mmap_build_line_index(TabInfo *tab)
+typedef struct {
+    char *data;
+    gsize size;
+    gsize *offsets;   /* result */
+    guint  count;     /* result */
+} MmapIndexCtx;
+
+static void mmap_index_thread(GTask *task, gpointer source G_GNUC_UNUSED,
+                               gpointer tdata, GCancellable *cancel G_GNUC_UNUSED)
 {
-    /* count lines first */
+    MmapIndexCtx *ctx = tdata;
     guint count = 1;
-    for (gsize i = 0; i < tab->mmap_size; i++) {
-        if (tab->mmap_data[i] == '\n')
+    for (gsize i = 0; i < ctx->size; i++) {
+        if (ctx->data[i] == '\n')
             count++;
     }
-
-    tab->mmap_line_offsets = g_new(gsize, count + 1);
-    tab->mmap_line_offsets[0] = 0;
+    ctx->offsets = g_new(gsize, count + 1);
+    ctx->offsets[0] = 0;
     guint idx = 1;
-    for (gsize i = 0; i < tab->mmap_size; i++) {
-        if (tab->mmap_data[i] == '\n' && idx < count)
-            tab->mmap_line_offsets[idx++] = i + 1;
+    for (gsize i = 0; i < ctx->size; i++) {
+        if (ctx->data[i] == '\n' && idx < count)
+            ctx->offsets[idx++] = i + 1;
     }
-    tab->mmap_line_count = count;
+    ctx->count = count;
+    g_task_return_boolean(task, TRUE);
 }
 
 /* Load a window of lines from the mmap into the buffer */
@@ -1059,7 +1082,15 @@ void open_huge_file_in_tab(EdApp *app, const char *filepath)
     char *data = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (data == MAP_FAILED) {
-        g_warning("mmap failed for %s", filepath);
+        g_warning("mmap failed for %s: %s", filepath, g_strerror(errno));
+        /* fall back to showing error in a tab */
+        int eidx = add_new_tab(app, filepath);
+        TabInfo *etab = get_tab(app, eidx);
+        g_signal_handlers_block_by_func(etab->buffer, on_buffer_changed, etab);
+        gtk_text_buffer_set_text(GTK_TEXT_BUFFER(etab->buffer),
+            "Error: could not memory-map this file", -1);
+        g_signal_handlers_unblock_by_func(etab->buffer, on_buffer_changed, etab);
+        gtk_text_view_set_editable(GTK_TEXT_VIEW(etab->view), FALSE);
         return;
     }
 
@@ -1074,34 +1105,19 @@ void open_huge_file_in_tab(EdApp *app, const char *filepath)
     tab->mmap_data = data;
     tab->mmap_size = st.st_size;
 
-    /* build line index (may take a moment for very large files) */
-    mmap_build_line_index(tab);
-
-    /* switch to random access after index is built */
-    madvise(data, st.st_size, MADV_RANDOM);
-
     /* make read-only: no editing, no undo, no highlighting */
     gtk_text_view_set_editable(GTK_TEXT_VIEW(tab->view), FALSE);
     gtk_source_buffer_set_highlight_syntax(tab->buffer, FALSE);
     gtk_source_buffer_set_language(tab->buffer, NULL);
 
     /* add info bar at the top of the overlay */
-    tab->mmap_info_bar = gtk_label_new("");
+    tab->mmap_info_bar = gtk_label_new("Building line index…");
     gtk_widget_add_css_class(tab->mmap_info_bar, "dim-label");
     gtk_widget_set_halign(tab->mmap_info_bar, GTK_ALIGN_START);
     gtk_widget_set_valign(tab->mmap_info_bar, GTK_ALIGN_START);
     gtk_widget_set_margin_start(tab->mmap_info_bar, 8);
     gtk_widget_set_margin_top(tab->mmap_info_bar, 4);
     gtk_overlay_add_overlay(GTK_OVERLAY(tab->page_widget), tab->mmap_info_bar);
-
-    /* load initial window */
-    mmap_load_visible_window(tab, 0);
-
-    /* connect to scroll adjustment for virtual scrolling */
-    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
-        GTK_SCROLLED_WINDOW(tab->scrolled));
-    tab->mmap_adj_handler = g_signal_connect(adj, "value-changed",
-        G_CALLBACK(on_mmap_scroll_changed), tab);
 
     /* update tab label with file size indicator */
     {
@@ -1112,6 +1128,40 @@ void open_huge_file_in_tab(EdApp *app, const char *filepath)
         gtk_label_set_text(GTK_LABEL(tab->label), label);
         g_free(basename);
     }
+
+    /* build line index asynchronously */
+    MmapIndexCtx *ictx = g_new0(MmapIndexCtx, 1);
+    ictx->data = data;
+    ictx->size = st.st_size;
+
+    GTask *task = g_task_new(NULL, NULL, on_mmap_index_finish, tab);
+    g_task_set_task_data(task, ictx, NULL);
+    g_task_run_in_thread(task, mmap_index_thread);
+    g_object_unref(task);
+}
+
+static void on_mmap_index_finish(GObject *source G_GNUC_UNUSED,
+                                  GAsyncResult *result, gpointer data)
+{
+    TabInfo *tab = data;
+    GTask *task = G_TASK(result);
+    MmapIndexCtx *ictx = g_task_get_task_data(task);
+
+    tab->mmap_line_offsets = ictx->offsets;
+    tab->mmap_line_count = ictx->count;
+    g_free(ictx);
+
+    /* switch to random access after index is built */
+    madvise(tab->mmap_data, tab->mmap_size, MADV_RANDOM);
+
+    /* load initial window */
+    mmap_load_visible_window(tab, 0);
+
+    /* connect to scroll adjustment for virtual scrolling */
+    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
+        GTK_SCROLLED_WINDOW(tab->scrolled));
+    tab->mmap_adj_handler = g_signal_connect(adj, "value-changed",
+        G_CALLBACK(on_mmap_scroll_changed), tab);
 }
 
 /* ── Save ──────────────────────────────────────────────────────────── */
@@ -1242,7 +1292,7 @@ void apply_editor_settings(EdApp *app)
              app->editor_font, app->line_number_font_size);
     gtk_css_provider_load_from_string(gutter_css, gutter_buf);
 
-    /* apply line numbers + line spacing to all open tabs */
+    /* apply line numbers + line spacing + current line highlight to all tabs */
     int extra_px = (int)((app->line_height - 1.0) * app->editor_font_size + 0.5);
     if (extra_px < 0) extra_px = 0;
     int above = extra_px / 2;
@@ -1253,6 +1303,8 @@ void apply_editor_settings(EdApp *app)
         gtk_text_view_set_pixels_above_lines(GTK_TEXT_VIEW(t->view), above);
         gtk_text_view_set_pixels_below_lines(GTK_TEXT_VIEW(t->view), below);
     }
+    update_current_line_highlight(app);
+    apply_style_scheme(app);
 }
 
 /* ── Status bar ────────────────────────────────────────────────────── */
@@ -1288,7 +1340,8 @@ void update_statusbar(EdApp *app)
 void apply_style_scheme(EdApp *app)
 {
     GtkSourceStyleSchemeManager *sm = gtk_source_style_scheme_manager_get_default();
-    GtkSourceStyleScheme *scheme = gtk_source_style_scheme_manager_get_scheme(sm, app->style_scheme);
+    GtkSourceStyleScheme *scheme =
+        gtk_source_style_scheme_manager_get_scheme(sm, app->style_scheme);
     if (!scheme) return;
 
     for (guint i = 0; i < app->tabs->len; i++) {

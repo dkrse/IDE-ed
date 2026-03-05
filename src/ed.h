@@ -128,6 +128,7 @@ typedef struct {
     gboolean show_line_numbers;
     int   line_number_font_size;
     double line_height;
+    gboolean highlight_current_line;
     char *style_scheme;
     gboolean dark_mode;
     gboolean show_browser;      /* persisted panel visibility */
@@ -197,6 +198,7 @@ void        close_tab_immediate(EdApp *app, TabInfo *tab);
 void        apply_editor_settings(EdApp *app);
 void        apply_style_scheme(EdApp *app);
 void        update_statusbar(EdApp *app);
+void        update_current_line_highlight(EdApp *app);
 void        open_file_dialog(EdApp *app);
 void        ensure_search_context(EdApp *app, TabInfo *tab);
 void        reload_tab_if_changed(EdApp *app, TabInfo *tab);

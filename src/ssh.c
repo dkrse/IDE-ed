@@ -175,7 +175,7 @@ void ssh_stop_master(EdApp *app)
 /* Create a temporary script that echoes the password (for SSH_ASKPASS) */
 static char *create_askpass_script(const char *password)
 {
-    char *path = g_strdup("/tmp/ed-askpass-XXXXXX");
+    char *path = g_build_filename(g_get_tmp_dir(), "ed-askpass-XXXXXX", NULL);
     int fd = g_mkstemp(path);
     if (fd < 0) { g_free(path); return NULL; }
 
@@ -488,10 +488,12 @@ static void on_ssh_connect_clicked(GtkButton *btn G_GNUC_UNUSED, gpointer data)
         g_free(sd->app->ssh_ctl_path);
         sd->app->ssh_host = g_strdup(host);
         sd->app->ssh_user = g_strdup(user);
-        sd->app->ssh_port = atoi(port);
-        if (sd->app->ssh_port <= 0) sd->app->ssh_port = 22;
         {
-            char *tmpdir = g_strdup("/tmp/ed-ssh-XXXXXX");
+            gint64 p = g_ascii_strtoll(port, NULL, 10);
+            sd->app->ssh_port = (p >= 1 && p <= 65535) ? (int)p : 22;
+        }
+        {
+            char *tmpdir = g_build_filename(g_get_tmp_dir(), "ed-ssh-XXXXXX", NULL);
             if (!g_mkdtemp(tmpdir)) {
                 g_free(tmpdir);
                 gtk_window_destroy(GTK_WINDOW(sd->dialog));
