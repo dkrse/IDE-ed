@@ -81,6 +81,10 @@ void update_current_line_highlight(EdApp *app)
 
 void close_tab_immediate(EdApp *app, TabInfo *tab)
 {
+    /* close any associated markdown preview tab first */
+    MdPreviewTab *mdp = md_find_preview_for_tab(app, tab);
+    if (mdp) md_close_preview(app, mdp);
+
     int page = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), tab->page_widget);
     if (page < 0) return;
 
@@ -179,6 +183,118 @@ static void on_tab_close_clicked(GtkButton *btn, gpointer data G_GNUC_UNUSED)
     close_tab_with_confirm(app, tab);
 }
 
+/* ── Tab context menu ─────────────────────────────────────────────── */
+
+typedef struct {
+    EdApp *app;
+    int mode;               /* 0=close, 1=others, 2=all, 3=right, 4=left */
+    GtkWidget *ctx_page;    /* page_widget of right-clicked tab */
+} TabCtxReq;
+
+static gboolean tab_ctx_idle(gpointer data)
+{
+    TabCtxReq *r = data;
+    EdApp *app = r->app;
+    TabInfo *ctx_tab = find_tab_by_widget(app, r->ctx_page);
+
+    if (r->mode == 0) {
+        if (ctx_tab) close_tab_with_confirm(app, ctx_tab);
+    } else {
+        /* collect page_widgets to close (stable pointers even after removals) */
+        GPtrArray *pages = g_ptr_array_new();
+        int cp = ctx_tab
+            ? gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), ctx_tab->page_widget)
+            : -1;
+        for (guint i = 0; i < app->tabs->len; i++) {
+            TabInfo *t = app->tabs->pdata[i];
+            int p = gtk_notebook_page_num(GTK_NOTEBOOK(app->notebook), t->page_widget);
+            gboolean yes = FALSE;
+            switch (r->mode) {
+            case 1: yes = (t != ctx_tab); break;
+            case 2: yes = TRUE; break;
+            case 3: yes = (cp >= 0 && p > cp); break;
+            case 4: yes = (cp >= 0 && p < cp); break;
+            }
+            if (yes) g_ptr_array_add(pages, t->page_widget);
+        }
+        for (guint i = 0; i < pages->len; i++) {
+            TabInfo *t = find_tab_by_widget(app, pages->pdata[i]);
+            if (t) close_tab_with_confirm(app, t);
+        }
+        g_ptr_array_free(pages, TRUE);
+    }
+
+    g_free(r);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_ctx_item_clicked(GtkButton *btn, gpointer data)
+{
+    GtkPopover *popover = GTK_POPOVER(data);
+
+    TabCtxReq *r = g_new(TabCtxReq, 1);
+    r->app      = g_object_get_data(G_OBJECT(popover), "ed-app");
+    r->mode     = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(btn), "mode"));
+    r->ctx_page = g_object_get_data(G_OBJECT(popover), "ctx-page");
+
+    gtk_popover_popdown(popover);
+    g_idle_add(tab_ctx_idle, r);
+}
+
+static void on_tab_right_click(GtkGestureClick *gesture G_GNUC_UNUSED,
+                                int n_press G_GNUC_UNUSED,
+                                double x G_GNUC_UNUSED, double y G_GNUC_UNUSED,
+                                gpointer data)
+{
+    EdApp *app = data;
+    GtkWidget *label_box = gtk_event_controller_get_widget(
+        GTK_EVENT_CONTROLLER(gesture));
+
+    TabInfo *tab = NULL;
+    for (guint i = 0; i < app->tabs->len; i++) {
+        TabInfo *t = app->tabs->pdata[i];
+        if (t->label_box == label_box) { tab = t; break; }
+    }
+    if (!tab) return;
+
+    GtkWidget *popover = gtk_popover_new();
+    g_object_set_data(G_OBJECT(popover), "ed-app", app);
+    g_object_set_data(G_OBJECT(popover), "ctx-page", tab->page_widget);
+
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_popover_set_child(GTK_POPOVER(popover), box);
+
+    const char *labels[] = {
+        "Close", "Close Others", "Close All",
+        "Close to the Right", "Close to the Left"
+    };
+    for (int i = 0; i < 5; i++) {
+        GtkWidget *btn = gtk_button_new_with_label(labels[i]);
+        gtk_widget_add_css_class(btn, "flat");
+        gtk_widget_set_sensitive(btn, TRUE);
+        gtk_widget_set_can_target(btn, TRUE);
+        g_object_set_data(G_OBJECT(btn), "mode", GINT_TO_POINTER(i));
+        g_signal_connect(btn, "clicked",
+                         G_CALLBACK(on_ctx_item_clicked), popover);
+        gtk_box_append(GTK_BOX(box), btn);
+    }
+    gtk_widget_set_can_target(box, TRUE);
+    gtk_widget_set_can_target(popover, TRUE);
+
+    /* translate click coords from label_box to window space */
+    double wx = 0, wy = 0;
+    gtk_widget_translate_coordinates(label_box, app->window, x, y, &wx, &wy);
+
+    gtk_widget_set_parent(popover, app->window);
+    GdkRectangle rect = { (int)wx, (int)wy, 1, 1 };
+    gtk_popover_set_pointing_to(GTK_POPOVER(popover), &rect);
+    gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+    gtk_popover_popup(GTK_POPOVER(popover));
+
+    g_signal_connect_swapped(popover, "closed",
+        G_CALLBACK(gtk_widget_unparent), popover);
+}
+
 static void on_md_preview_btn_clicked(GtkButton *btn, gpointer data)
 {
     EdApp *app = data;
@@ -264,6 +380,12 @@ int add_new_tab(EdApp *app, const char *filepath)
     gtk_widget_add_css_class(close_btn, "tab-close-btn");
     gtk_box_append(GTK_BOX(tab->label_box), close_btn);
 
+    /* right-click context menu on tab label */
+    GtkGesture *rc = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rc), 3);
+    g_signal_connect(rc, "pressed", G_CALLBACK(on_tab_right_click), app);
+    gtk_widget_add_controller(tab->label_box, GTK_EVENT_CONTROLLER(rc));
+
     g_ptr_array_add(app->tabs, tab);
     g_hash_table_insert(app->tab_map, tab->page_widget, tab);
     int index = app->tabs->len - 1;
@@ -289,12 +411,15 @@ int add_new_tab(EdApp *app, const char *filepath)
     gtk_source_completion_add_provider(completion,
         GTK_SOURCE_COMPLETION_PROVIDER(app->word_provider));
 
-    gtk_notebook_append_page(GTK_NOTEBOOK(app->notebook),
-                             tab->page_widget, tab->label_box);
+    /* insert after current tab, not at the end */
+    int current = gtk_notebook_get_current_page(GTK_NOTEBOOK(app->notebook));
+    int pos = (current >= 0) ? current + 1 : -1;
+    int page = gtk_notebook_insert_page(GTK_NOTEBOOK(app->notebook),
+                                         tab->page_widget, tab->label_box, pos);
     gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(app->notebook),
                                      tab->page_widget, TRUE);
-    gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), index);
-    return index;
+    gtk_notebook_set_current_page(GTK_NOTEBOOK(app->notebook), page);
+    return index; /* GPtrArray index, not notebook page index */
 }
 
 void close_current_tab(EdApp *app)

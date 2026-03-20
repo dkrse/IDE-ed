@@ -543,17 +543,27 @@ static gboolean on_key_pressed(GtkEventControllerKey *ctrl G_GNUC_UNUSED,
         return TRUE;
     case GDK_KEY_plus:
     case GDK_KEY_equal:     /* Ctrl+= (unshifted +) */
-        if (app->editor_font_size < 72) {
+    {
+        MdPreviewTab *mdp = md_get_current_preview(app);
+        if (mdp) {
+            md_zoom(mdp, 0.1);
+        } else if (app->editor_font_size < 72) {
             app->editor_font_size++;
             apply_editor_settings(app);
         }
         return TRUE;
+    }
     case GDK_KEY_minus:
-        if (app->editor_font_size > 6) {
+    {
+        MdPreviewTab *mdp = md_get_current_preview(app);
+        if (mdp) {
+            md_zoom(mdp, -0.1);
+        } else if (app->editor_font_size > 6) {
             app->editor_font_size--;
             apply_editor_settings(app);
         }
         return TRUE;
+    }
     case GDK_KEY_backslash:
         if (state & GDK_SHIFT_MASK)
             toggle_split_view(app, GTK_ORIENTATION_VERTICAL);
@@ -1280,6 +1290,11 @@ static void save_session(EdApp *app)
     int current = gtk_notebook_get_current_page(GTK_NOTEBOOK(app->notebook));
     g_key_file_set_integer(kf, "session", "active", current);
 
+    /* save file browser directory (cwd) */
+    char *cwd = g_get_current_dir();
+    g_key_file_set_string(kf, "session", "directory", cwd);
+    g_free(cwd);
+
     /* save window geometry and paned positions */
     g_key_file_set_integer(kf, "layout", "window-width",
                             gtk_widget_get_width(app->window));
@@ -1306,6 +1321,14 @@ static void restore_session(EdApp *app)
         return;
     }
     g_free(path);
+
+    /* restore file browser directory (populate happens later in activate) */
+    char *saved_dir = g_key_file_get_string(kf, "session", "directory", NULL);
+    if (saved_dir && saved_dir[0] == '/' &&
+        g_file_test(saved_dir, G_FILE_TEST_IS_DIR)) {
+        chdir(saved_dir);
+    }
+    g_free(saved_dir);
 
     int count = g_key_file_get_integer(kf, "session", "count", NULL);
     for (int i = 0; i < count; i++) {
@@ -1592,6 +1615,8 @@ static void activate(GtkApplication *gtkapp, gpointer data)
 
     update_statusbar(app);
     restore_session(app);
+    /* file browser initial populate (restore_session may have changed cwd) */
+    refresh_file_browser(app);
     gtk_window_present(GTK_WINDOW(app->window));
 
 }

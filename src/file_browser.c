@@ -1161,23 +1161,27 @@ static void on_ctx_new_folder(GtkButton *btn G_GNUC_UNUSED, gpointer data)
 static void on_ctx_rename(GtkButton *btn G_GNUC_UNUSED, gpointer data)
 {
     EdApp *app = data;
-    gtk_popover_popdown(GTK_POPOVER(app->file_context_menu));
     if (!app->context_item) return;
-
-    show_name_dialog(app, "Rename", app->context_item->name,
-                     NULL, app->context_item->path,
-                     app->context_item->is_dir, TRUE);
+    char *name = g_strdup(app->context_item->name);
+    char *path = g_strdup(app->context_item->path);
+    gboolean is_dir = app->context_item->is_dir;
+    gtk_popover_popdown(GTK_POPOVER(app->file_context_menu));
     clear_context(app);
+    show_name_dialog(app, "Rename", name, NULL, path, is_dir, TRUE);
+    g_free(name);
+    g_free(path);
 }
 
 static void on_ctx_delete(GtkButton *btn G_GNUC_UNUSED, gpointer data)
 {
     EdApp *app = data;
+    if (!app->context_item) return;
+    char *path = g_strdup(app->context_item->path);
+    gboolean is_dir = app->context_item->is_dir;
     gtk_popover_popdown(GTK_POPOVER(app->file_context_menu));
-    if (!app->context_item)  return;
-
-    do_delete(app, app->context_item->path, app->context_item->is_dir);
     clear_context(app);
+    do_delete(app, path, is_dir);
+    g_free(path);
 }
 
 static GtkWidget *build_context_menu(EdApp *app)
@@ -1465,17 +1469,7 @@ void build_file_browser(EdApp *app)
                                   app->file_tree);
     gtk_box_append(GTK_BOX(app->file_panel), app->file_scrolled);
 
-    /* set header to current dir basename */
-    char *cwd = g_get_current_dir();
-    char *basename = g_path_get_basename(cwd);
-    gtk_label_set_text(GTK_LABEL(app->file_header_label), basename);
-    g_free(basename);
-    populate_file_store(app, cwd, app->file_store);
-
-    g_free(cwd);
-
-    start_dir_monitor(app);
-    refresh_git_status(app);
+    /* initial populate is deferred to restore_session / activate */
 }
 
 /* ── Git status integration ────────────────────────────────────────── */

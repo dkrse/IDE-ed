@@ -57,11 +57,19 @@ typedef struct {
     gulong mmap_adj_handler;    /* signal handler for vadjustment changes */
     GtkWidget *mmap_info_bar;   /* info label showing line range */
 
-    /* markdown preview */
-    GtkWidget *md_webview;      /* WebKitWebView (NULL if no preview) */
-    GtkWidget *md_paned;        /* GtkPaned splitting editor|preview */
-    guint md_debounce_id;       /* debounce timer for preview updates */
 } TabInfo;
+
+/* ── Markdown preview tab ──────────────────────────────────────────── */
+
+typedef struct {
+    TabInfo *source_tab;        /* editor tab this preview belongs to */
+    GtkWidget *md_webview;      /* WebKitWebView */
+    GtkWidget *page_widget;     /* notebook page (box wrapping webview) */
+    GtkWidget *label_box;       /* tab label */
+    GtkWidget *label;
+    guint md_debounce_id;       /* debounce timer */
+    gulong buffer_handler;      /* "changed" signal handler id */
+} MdPreviewTab;
 
 typedef struct {
     GtkApplication *app;
@@ -152,6 +160,9 @@ typedef struct {
     GtkWidget *split_paned;         /* GtkPaned for split view (NULL if not split) */
     GtkSourceView *split_view;      /* secondary view (NULL if not split) */
     GtkWidget *split_scrolled;      /* scrolled window for split view */
+
+    /* markdown preview tabs */
+    GPtrArray *md_previews;         /* MdPreviewTab* array */
 
     /* global search */
     GtkWidget *global_search_revealer;
@@ -255,5 +266,9 @@ void        apply_terminal_font(EdApp *app);
 gboolean    md_preview_available(void);
 gboolean    is_markdown_file(const char *filepath);
 void        md_toggle_preview(EdApp *app, TabInfo *tab);
+MdPreviewTab *md_find_preview_for_tab(EdApp *app, TabInfo *tab);
+MdPreviewTab *md_get_current_preview(EdApp *app);
+void        md_close_preview(EdApp *app, MdPreviewTab *preview);
+void        md_zoom(MdPreviewTab *preview, double delta);
 
 #endif /* ED_H */

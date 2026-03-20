@@ -52,7 +52,7 @@ make clean    # remove build directory
 - Search: shared `GtkSourceSearchSettings`, lazy per-tab `GtkSourceSearchContext`, `GtkRevealer` overlay
 - Global search: grep across files in background GTask thread, results in GtkListBox panel
 - Scrollbar match marks: `GtkDrawingArea` overlay per tab with cairo yellow ticks, cached match line positions
-- Session restore: `~/.config/ed/session.ini` saves/restores open tabs, cursor positions, active tab
+- Session restore: `~/.config/ed/session.ini` saves/restores open tabs, cursor positions, active tab, file browser directory
 - Settings persistence: `~/.config/ed/settings.ini` via GKeyFile, loaded at startup, saved on Settings Apply
 - Undo/Redo: GTK4 native `gtk_text_buffer_undo/redo`, Ctrl+Z / Ctrl+Shift+Z
 - External drop: no-overwrite policy (local `G_FILE_COPY_NONE`, SSH `test -e` check)
@@ -63,7 +63,9 @@ make clean    # remove build directory
 - Git status: async `git status --porcelain`, colored labels in file browser
 - Split view: GtkPaned with second GtkSourceView on same buffer, Ctrl+\ / Ctrl+Shift+\
 - Dark theme: CSS_DARK / CSS_LIGHT macros, `load_css(dark)`, persisted dark_mode in settings
-- Markdown preview: `dlopen`/`dlsym` for WebKitGTK 6.0 and libcmark (optional runtime deps), Ctrl+M toggle, GtkPaned split, 500ms debounce, KaTeX + mermaid.js CDN, HW accel disabled
+- Markdown preview: `dlopen`/`dlsym` for WebKitGTK 6.0 and libcmark (optional runtime deps), Ctrl+M opens in separate tab (MdPreviewTab), multiple previews allowed, GFM table conversion (`convert_tables()` before cmark), math protection (placeholders before conversion, katex.render() on spans), zoom via Ctrl+±, 500ms debounce, KaTeX + mermaid.js CDN, HW accel disabled
+- Tab context menu: right-click on tab label → Close, Close Others, Close All, Close to Right/Left; uses GtkPopover with buttons + g_idle_add for safe deferred close
+- Tab insertion: new tabs inserted after current tab (`gtk_notebook_insert_page`), `add_new_tab` returns GPtrArray index (not notebook page index)
 - SSH bookmarks: connections saved to `~/.config/ed/connections.ini` via GKeyFile, dropdown in SSH dialog, auto-fill, delete
 - SSH remote dir open: custom dialog with path entry, `test -d` verification, clears old entries before populate
 - SSH dir load queue: max 4 concurrent SSH directory listings (`MAX_SSH_DIR_CONCURRENT`), prevents channel exhaustion

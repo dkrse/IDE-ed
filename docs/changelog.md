@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.4.0 — 2026-03-20
+
+### Added
+- **Markdown preview in separate tab** — Ctrl+M now opens preview in a new notebook tab ("Preview: filename") instead of a split pane; multiple preview tabs can be open simultaneously; closing the editor tab auto-closes its preview
+- **Markdown preview zoom** — Ctrl+Plus/Minus zooms the WebKitWebView (zoom-level 0.25–5.0) when a preview tab is active
+- **Multiline LaTeX math** — math expressions (`$...$`, `$$...$$`) are now protected before markdown conversion using placeholder tokens; supports multiline constructs like `\begin{pmatrix}`; rendered via explicit `katex.render()` on `<span class="katex-display/katex-inline">` elements instead of auto-render
+- **Tab context menu** — right-click on any editor tab label shows: Close, Close Others, Close All, Close to the Right, Close to the Left
+- **Tab insertion order** — new tabs open next to the current tab (not appended at the end)
+- **File browser session restore** — last opened directory (cwd) saved to `session.ini` and restored on startup
+- **GFM table support** — markdown tables (`| ... |` with separator line) converted to HTML `<table>` before cmark/fallback processing; cmark only supports CommonMark (no tables)
+- **Dependencies documentation** — `docs/dependencies.md` with build, runtime, system, and CDN dependencies (Debian Trixie versions)
+
+### Changed
+- **Markdown preview full width** — removed `max-width: 800px` constraint, preview now fills the entire tab width
+- **MdPreviewTab struct** — preview state moved from TabInfo fields (md_webview, md_paned, md_debounce_id) to dedicated MdPreviewTab struct with GPtrArray on EdApp
+
+### Fixed
+- **Tab index regression** — `add_new_tab` correctly returns GPtrArray index after switch from `append_page` to `insert_page`
+- **File browser double populate** — initial populate deferred to single `refresh_file_browser()` call in activate, preventing async race with session restore
+
 ## 1.3.0 — 2026-03-05
 
 ### Added

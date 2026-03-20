@@ -370,22 +370,26 @@ graph TD
     Available{"md_preview_available()?<br/>(dlopen webkit)"}
     Toggle --> Available
     Available -->|No| Warn["g_warning:<br/>install libwebkitgtk-6.0"]
-    Available -->|Yes| HasPreview{"md_webview exists?"}
-    HasPreview -->|Yes| Close["Close preview<br/>Restore scrolled to overlay"]
-    HasPreview -->|No| Create["Create WebKitWebView<br/>(HW accel disabled)"]
-    Create --> Paned["GtkPaned (horizontal)<br/>editor | preview"]
-    Paned --> Render["md_update_preview()"]
+    Available -->|Yes| HasPreview{"MdPreviewTab exists<br/>for this tab?"}
+    HasPreview -->|Yes| Close["md_close_preview()<br/>Remove notebook page<br/>Disconnect buffer signal"]
+    HasPreview -->|No| Create["Create MdPreviewTab<br/>WebKitWebView (HW accel off)"]
+    Create --> NewTab["New notebook tab<br/>'Preview: filename'<br/>GtkBox → WebKitWebView"]
+    NewTab --> Render["md_update_preview_tab()"]
 
-    subgraph "Render Pipeline"
+    subgraph "Render Pipeline (with math protection)"
         GetText["Get buffer text"]
-        Convert{"libcmark<br/>loaded?"}
-        GetText --> Convert
+        Protect["protect_math()<br/>$$...$$ → placeholder<br/>$...$ → placeholder"]
+        GetText --> Protect
+        Protect --> Tables["convert_tables()<br/>GFM | tables | → HTML"]
+        Tables --> Convert{"libcmark<br/>loaded?"}
         Convert -->|Yes| Cmark["cmark_markdown_to_html()"]
         Convert -->|No| Fallback["basic_md_to_html()<br/>(regex-based)"]
-        Cmark --> Mermaid["convert_mermaid_blocks()"]
-        Fallback --> Mermaid
+        Cmark --> Restore["restore_math()<br/>placeholders → katex spans"]
+        Fallback --> Restore
+        Restore --> Mermaid["convert_mermaid_blocks()"]
         Mermaid --> Template["Wrap in HTML template<br/>(KaTeX + mermaid.js CDN)"]
-        Template --> Load["webkit_web_view_load_html()"]
+        Template --> KaTeX["JS: katex.render() on<br/>.katex-display / .katex-inline"]
+        KaTeX --> Load["webkit_web_view_load_html()"]
     end
 
     Render --> GetText
@@ -394,6 +398,12 @@ graph TD
         BufChange["buffer 'changed' signal"]
         Debounce["500ms debounce timer"]
         BufChange --> Debounce --> Render
+    end
+
+    subgraph "Zoom (Ctrl+±)"
+        Zoom["md_zoom()"]
+        ZoomProp["g_object_set(webview,<br/>'zoom-level', ±0.1)"]
+        Zoom --> ZoomProp
     end
 ```
 

@@ -39,7 +39,8 @@ A lightweight GTK4 IDE with SSH remote editing, dark/light theme, git integratio
 - **Tab switching** — Ctrl+Tab / Ctrl+Shift+Tab to cycle through editor tabs
 - **Save As** — Ctrl+Shift+S, auto-triggered for untitled tabs
 - **Unsaved changes guard** — Save/Discard/Cancel on tab close; Save All/Discard All/Cancel on window close
-- **Session restore** — open tabs, cursor positions, and active tab restored across restarts
+- **Tab context menu** — right-click tab label: Close, Close Others, Close All, Close to the Right, Close to the Left
+- **Session restore** — open tabs, cursor positions, active tab, and file browser directory restored across restarts
 - **File browser** — tree view with lazy loading, inotify auto-refresh, single-click navigation, targeted directory refresh
 - **Git status** — file browser shows modified (orange), untracked (green), added (green), deleted (red)
 - **Auto-reload** — local files monitored via GFileMonitor; SSH files polled with exponential backoff (batched stat)
@@ -50,7 +51,7 @@ A lightweight GTK4 IDE with SSH remote editing, dark/light theme, git integratio
 - **Large file support** — streamed loading (64 KB chunks), mmap virtual viewer for files >50 MB with windowed scrolling
 - **Settings dialog** — system font chooser, line height, line numbers, highlight current line, style scheme, dark mode toggle, debounce interval, panel visibility (show/hide file browser & terminal); **persisted** to `~/.config/ed/settings.ini`
 - **Layout persistence** — window size and panel positions remembered across restarts
-- **Markdown preview** — Ctrl+M toggles live preview for `.md` files; KaTeX math formulas (`$...$`, `$$...$$`), mermaid.js diagrams; WebKitGTK 6.0 loaded at runtime (optional); basic fallback when libcmark is absent
+- **Markdown preview** — Ctrl+M opens live preview in a separate tab for `.md` files; multiple previews can be open at once; GFM tables, KaTeX math formulas (`$...$`, `$$...$$`) including multiline (`\begin{pmatrix}`), mermaid.js diagrams; zoom with Ctrl+±; WebKitGTK 6.0 loaded at runtime (optional); basic fallback when libcmark is absent
 - **SSH connection bookmarks** — saved connections (without password) selectable from dropdown in SSH dialog; auto-saves new connections
 - **Dark / Light theme** — One Dark-inspired dark theme, live toggle in Settings
 - **Status bar** — cursor position (Ln:Col) and current language
@@ -91,8 +92,8 @@ make
 | Ctrl+Shift+Tab | Previous tab |
 | Ctrl+1 | Toggle file browser |
 | Ctrl+2 | Toggle terminal |
-| Ctrl++ | Increase font size |
-| Ctrl+- | Decrease font size |
+| Ctrl++ | Increase font size (or zoom preview) |
+| Ctrl+- | Decrease font size (or zoom preview) |
 | Ctrl+\ | Toggle vertical split view |
 | Ctrl+Shift+\ | Toggle horizontal split view |
 | Ctrl+M | Toggle markdown preview (.md files) |

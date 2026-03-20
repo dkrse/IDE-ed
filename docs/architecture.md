@@ -18,8 +18,8 @@ ed is a modular GTK4 IDE written in C, split across 8 source files with a shared
 │          │  │  │     GtkScrolledWindow → GtkSourceView      │
 │ git      │  │  │     GtkDrawingArea (match marks overlay)   │
 │ status   │  │  │ [GtkPaned — split view, optional]          │
-│ colors   │  │  │ [GtkPaned — md preview, optional]          │
-│          │  │  │   GtkScrolledWindow | WebKitWebView (dlopen)│
+│ colors   │  │  │ GtkBox (MdPreviewTab — separate tab)       │
+│          │  │  │   WebKitWebView (dlopen, zoom Ctrl+±)      │
 │          │  │  GtkRevealer (global search panel)            │
 │          │  │    Entry + ListBox results                     │
 │ right-   │  └───────────────────────────────────────────────┘
@@ -87,12 +87,12 @@ graph TD
 src/
 ├── ed.h             Shared header (EdApp, TabInfo, EdFileItem, EdIndenter, forward declarations)
 ├── ui.c             CSS (light+dark themes), menubar, key bindings, settings dialog/persistence, session save/restore, Go-to-Line, search bar UI, status bar, activate, main
-├── editor.c         Tab management, file I/O (streamed + mmap), GtkSourceView, search/replace, Save As, unsaved changes, file monitoring, SSH polling, global search, split view, word completion
+├── editor.c         Tab management, file I/O (streamed + mmap), GtkSourceView, search/replace, Save As, unsaved changes, file monitoring, SSH polling, global search, split view, word completion, tab context menu
 ├── file_browser.c   EdFileItem GObject, GtkTreeListModel, populate local/remote (async), inotify, CRUD, drag & drop, git status integration
 ├── terminal.c       Tabbed VTE terminals, spawn shell, child-exited handler, apply_terminal_font
 ├── ssh.c            SSH dialog (with password + bookmarks), ControlMaster (g_mkdtemp socket), SSH_ASKPASS, spawn_ssh_session, argv-based async SSH, connection feedback, exponential backoff polling
 ├── indenter.c       EdIndenter GtkSourceIndenter — smart auto-indent (braces, continuation)
-└── markdown.c       Markdown preview via dlopen (WebKitGTK 6.0 + libcmark optional), KaTeX math, mermaid diagrams, basic fallback converter, debounced live preview
+└── markdown.c       Markdown preview in separate tabs (MdPreviewTab), dlopen (WebKitGTK 6.0 + libcmark optional), GFM table conversion, math protection for multiline LaTeX, KaTeX rendering via explicit spans, mermaid diagrams, zoom, debounced live preview
 ```
 
 ## Module Dependencies
